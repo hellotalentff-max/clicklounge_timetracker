@@ -4947,7 +4947,8 @@ function perfKpis_(r){
 // ════════════════════════════════════════
 var INC = {
   gateMargin: 0.40,                              // profit the studio keeps after incentives
-  commissionRate: 0.10,                          // of each add-on's price
+  commissionRate: 0.10,                          // of each add-on's price (not the split items)
+  splitRate: 0.10,                               // of a split item's price, then shared seller / did it / fund
   split: { seller: 0.25, doer: 0.50, fund: 0.25 }, // Photographer and Photo Edit (5)
   overall: [{ min: 95, amt: 1000 }, { min: 85, amt: 500 }], overallMinAttendance: 90,
   punctual: 300,                                 // clocked in by shift start every day, no grace
@@ -5019,7 +5020,9 @@ function incLateArrivals_(pos, ym){
   });
   return out;
 }
-function incIsSplit_(i){ return /^(photographer|photo edit \(5\)|acrylic frame w\/ gold studs \(8x24\))$/i.test(String(i.name||'').trim()); }
+// Split items: Photographer, Photo Edit (5), Acrylic Frame, Double Glass Frames (8R / plain "Frame") and 5R frames.
+// Keep in sync with the POS isSplitLine.
+function incIsSplit_(i){ return /^(photographer|photo edit \(5\)|acrylic frame w\/ gold studs \(8x24\)|(disc(ounted)? )?frame)$|double glass|\b[58]r\b.*frame|frame.*\b[58]r\b/i.test(String(i.name||'').trim()); }
 var INC_CLIENT_ASKED = '__client__';   // POS "Sold by: Client asked"
 
 var CLIENT_FIRST_TAG = '[Client arrived first]';
@@ -5060,7 +5063,7 @@ function incSaveInput(field, name, val){
 function incComm_(inp){
   var c = (inp && inp.comm) || {};
   var pct = function(v, d){ v = parseFloat(v); return isFinite(v) && v >= 0 ? v/100 : d; };
-  return { rate: pct(c.rate, INC.commissionRate), seller: pct(c.seller, INC.split.seller), doer: pct(c.doer, INC.split.doer), fund: pct(c.fund, INC.split.fund) };
+  return { rate: pct(c.rate, INC.commissionRate), splitRate: pct(c.splitRate, INC.splitRate), seller: pct(c.seller, INC.split.seller), doer: pct(c.doer, INC.split.doer), fund: pct(c.fund, INC.split.fund) };
 }
 function incSaveComm(field, name, val){
   if(!INC_DATA) return;
@@ -5345,13 +5348,14 @@ function incCompute_(){
       else toFund(l, c);
       return;
     }
+    c = l.amount * cm.splitRate;   // split items use their own rate, not the add-on rate
     var seller = c*cm.seller, doer = c*cm.doer;
     toFund(l, c*cm.fund);
     var sellerName = to || l.soldBy;
     if(sellerName && people[sellerName]) add(sellerName, (to?'Credited: ':'Sold ')+l.name, (to?'sold under '+l.soldBy+' · ':'')+l.client+' · '+l.date, seller, true); else { toFund(l, seller); unassigned++; }
     if(l.doneBy && people[l.doneBy]) add(l.doneBy, 'Did '+l.name, l.client+' · '+l.date, doer, true); else { toFund(l, doer); unassigned++; }
   });
-  fund.push({ label: d.ym >= INC.directFrom ? 'Add-on commission into the fund' : 'Add-on commission ('+Math.round(cm.rate*1000)/10+'%)', detail: (d.ym >= INC.directFrom ? 'fund part of Photographer / Photo Edit (5) / Acrylic Frame; other add-ons are paid to the seller · ' : '')+staffSold+' sold by staff'+(clientAsked?' · '+clientAsked+' client-asked or not picked (no commission)':''), amt: addonFund });
+  fund.push({ label: d.ym >= INC.directFrom ? 'Add-on commission into the fund' : 'Add-on commission ('+Math.round(cm.rate*1000)/10+'%)', detail: (d.ym >= INC.directFrom ? 'fund part of the split items (Photographer, Photo Edit (5), Acrylic Frame, Double Glass / 5R frames); other add-ons are paid to the seller · ' : '')+staffSold+' sold by staff'+(clientAsked?' · '+clientAsked+' client-asked or not picked (no commission)':''), amt: addonFund });
 
   // Late Fees not invoiced: each one takes ₱200 off the bonus pool (team bonus, referrals), never off add-on commission
   var late = (d.late || []).filter(function(x){ return x.date >= INC.lateFeeStart; }), lateMissed = late.filter(function(x){ return !x.invoiced; }), lateOff = 0;
@@ -5483,8 +5487,12 @@ function incRender(){
       '</div>'+
       '<div style="font-size:10px;color:var(--muted);margin-bottom:12px;">Applies to '+esc(d.ym)+' only. Saved on this device with the month-end counts.</div>'+
       '<div style="display:flex;gap:16px;flex-wrap:wrap;font-size:12px;align-items:center;">'+
-        '<label>Commission on add-ons '+pctIn('rate', c.rate, INC.commissionRate*100)+'</label>'+
-        '<span style="color:var(--muted);">Photographer, Photo Edit (5), Acrylic Frame split:</span>'+
+        '<label>Commission on add-ons '+pctIn('rate', c.rate, INC.commissionRate*100)+' <span style="color:var(--muted);font-size:10px;">(all add-ons except the split items)</span></label>'+
+      '</div>'+
+      '<div style="display:flex;gap:16px;flex-wrap:wrap;font-size:12px;align-items:center;margin-top:10px;">'+
+        '<span style="color:var(--muted);">Split items (Photographer, Photo Edit (5), Acrylic Frame, Double Glass Frame, 5R Frame):</span>'+
+        '<label>commission '+pctIn('splitRate', c.splitRate, INC.splitRate*100)+'</label>'+
+        '<span style="color:var(--muted);">then shared</span>'+
         '<label>seller '+pctIn('seller', c.seller, INC.split.seller*100)+'</label>'+
         '<label>did it '+pctIn('doer', c.doer, INC.split.doer*100)+'</label>'+
         '<label>fund '+pctIn('fund', c.fund, INC.split.fund*100)+'</label>'+
@@ -5537,7 +5545,7 @@ function incRender(){
     '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;"><div style="font-size:13px;font-weight:700;color:var(--slate);">🤝 Incentive fund</div>'+
     '<div style="font-size:12px;"><strong>'+incPeso(c.fundTotal)+'</strong> <span style="color:var(--muted);">→ shared by days clocked in</span></div></div>'+
     c.fund.map(function(f){ return '<div style="display:flex;justify-content:space-between;font-size:12px;padding:5px 0;border-top:1px solid var(--border);"><span>'+esc(f.label)+' <span style="color:var(--muted);font-size:10px;">'+esc(f.detail)+'</span></span><strong'+(f.amt<0?' style="color:var(--danger);"':'')+'>'+(f.amt<0?'−'+incPeso(-f.amt):incPeso(f.amt))+'</strong></div>'; }).join('')+
-    (c.unassigned ? '<div style="font-size:10px;color:var(--gold);margin-top:6px;">⚠ '+c.unassigned+' Photographer / Photo Edit / Acrylic Frame share'+(c.unassigned!==1?'s':'')+' had no "Sold by" or "Done by" in the POS, so '+(c.unassigned!==1?'they went':'it went')+' to the fund.</div>' : '')+
+    (c.unassigned ? '<div style="font-size:10px;color:var(--gold);margin-top:6px;">⚠ '+c.unassigned+' split-item share'+(c.unassigned!==1?'s':'')+' had no "Sold by" or "Done by" in the POS, so '+(c.unassigned!==1?'they went':'it went')+' to the fund.</div>' : '')+
     '<div style="font-size:10.5px;color:var(--muted);margin:10px 0 4px;">Each day\'s add-on money goes, in equal parts, to whoever was clocked in that day; a Late Fee that wasn\'t invoiced takes ₱'+INC.lateFee+' off the monthly pool, never off add-on commission. The team bonus, referral / repeat bookings'+(c.noOneIn?', and '+incPeso(c.noOneIn)+' from days nobody clocked in,':'')+' make up the monthly pool ('+incPeso(c.pool)+'), shared by days worked.</div>'+
     d.staff.map(function(s){ var sh = c.shares[s.name];
       return '<div style="display:flex;justify-content:space-between;font-size:12px;padding:4px 0;border-top:1px dashed var(--border);"><span>'+esc(s.name)+' <span style="color:var(--muted);font-size:10px;">'+sh.days+' day'+(sh.days!==1?'s':'')+' · '+incPeso(sh.fromDays)+' + '+incPeso(sh.fromPool)+'</span></span><strong>'+incPeso(sh.total)+'</strong></div>';
