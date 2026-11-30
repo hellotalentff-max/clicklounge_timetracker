@@ -5159,6 +5159,53 @@ function incGateInfo_(c){
 }
 function incGate_(c){ return incGateInfo_(c).factor; }
 function incPaid_(items, factor){ return Math.round((incSum_(items, true) + incSum_(items, false)*factor)*100)/100; }
+// One staff member's breakdown, compact enough to send in the request URL
+function incReportFor_(name){
+  var d = INC_DATA, c = incCompute_(), factor = incGate_(c), p = c.people[name];
+  if(!p) return null;
+  var items = p.items, earned = items.reduce(function(a,i){ return a+i.amt; },0), paid = incPaid_(items, factor);
+  var y = +d.ym.slice(0,4), m = +d.ym.slice(5,7) + 1; if(m > 12){ m = 1; y++; }
+  var running = d.range.to < d.range.monthEnd;
+  return { m: incMonthName_(d.ym)+' '+d.ym.slice(0,4), pr: running ? d.range.to : '',
+    i: items.map(function(i){ return [i.label, String(i.detail||'').slice(0,90), Math.round(i.amt*100)/100, i.addon ? 1 : 0]; }),
+    e: Math.round(earned*100)/100, p: paid,
+    pd: incMonthName_(y+'-'+String(m).padStart(2,'0'))+' 5, '+y,
+    n: factor >= 1 ? '' : factor > 0 ? 'The studio didn\'t fully reach its profit goal, so the other incentives are paid at '+Math.round(factor*100)+'%. Add-on commission is paid in full.'
+                   : 'The studio didn\'t reach its profit goal this month, so only add-on commission is paid.' };
+}
+function incStaffEmail_(name){ var s = incStaff_().find(function(x){ return x.name === name; }); return s ? String(s.email||'').trim() : ''; }
+async function incEmailReport(name, btn, quiet){
+  var to = incStaffEmail_(name);
+  if(!to){ if(!quiet) showToast('⚠ No email on file for '+name+'. Add it in Staff.'); return false; }
+  var r = incReportFor_(name); if(!r) return false;
+  if(!quiet && !confirm('Email '+name+' their '+r.m+' incentive breakdown at '+to+'?')) return false;
+  if(btn){ btn.disabled = true; btn.textContent = 'Sending…'; }
+  try{
+    var res = await gas('sendIncentiveReport', { adminPin: ADMIN_PIN_STORED, employee: name, report: r });   // an object: it travels once, inside the encoded request
+    if(!res || !res.ok) throw new Error((res && res.error) || 'Could not send');
+    if(btn){ btn.textContent = '✓ Sent'; }
+    if(!quiet) showToast('📧 Sent to '+res.email);
+    return true;
+  }catch(e){
+    if(btn){ btn.disabled = false; btn.textContent = '📧 Email'; }
+    if(!quiet) showToast('❌ '+e.message);
+    return false;
+  }
+}
+async function incEmailAll(){
+  if(!INC_DATA) return;
+  var list = INC_DATA.staff.filter(function(s){ return incStaffEmail_(s.name); });
+  var none = INC_DATA.staff.filter(function(s){ return !incStaffEmail_(s.name); }).map(function(s){ return s.name; });
+  if(!list.length){ showToast('⚠ No staff have an email on file'); return; }
+  if(!confirm('Email each of these staff their own breakdown?\n\n'+list.map(function(s){ return '• '+s.name+' → '+incStaffEmail_(s.name); }).join('\n')+(none.length?'\n\nNo email on file (skipped): '+none.join(', '):''))) return;
+  var ok = 0, fail = [];
+  for(var k=0; k<list.length; k++){
+    var b = document.getElementById('inc-mail-'+k+'-'+list[k].name.replace(/\W/g,''));
+    if(await incEmailReport(list[k].name, b, true)) ok++; else fail.push(list[k].name);
+  }
+  showToast((fail.length?'⚠ ':'📧 ')+'Sent to '+ok+' staff'+(fail.length?' · failed: '+fail.join(', '):''));
+}
+
 async function incPublish(){
   if(!INC_DATA) return;
   var d = INC_DATA, c = incCompute_(), factor = incGate_(c), ym = d.ym, tag = INC_NOTE_TAG + ym + ']] ';
@@ -5550,6 +5597,25 @@ function incRender(){
     d.staff.map(function(s){ var sh = c.shares[s.name];
       return '<div style="display:flex;justify-content:space-between;font-size:12px;padding:4px 0;border-top:1px dashed var(--border);"><span>'+esc(s.name)+' <span style="color:var(--muted);font-size:10px;">'+sh.days+' day'+(sh.days!==1?'s':'')+' · '+incPeso(sh.fromDays)+' + '+incPeso(sh.fromPool)+'</span></span><strong>'+incPeso(sh.total)+'</strong></div>';
     }).join('')+
+  '</div>';
+
+  // Breakdown per staff member, with a button to email each one their own report
+  var emailed = d.staff.filter(function(s){ return incStaffEmail_(s.name); }).length;
+  html += '<div style="'+card+'">'+
+    '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;">'+
+      '<div style="font-size:13px;font-weight:700;color:var(--slate);">📋 Incentive breakdown · '+esc(incMonthName_(d.ym))+'</div>'+
+      '<button class="btn btn-t btn-sm" onclick="incEmailAll()"'+(emailed?'':' disabled title="No staff emails on file"')+'>📧 Email each staff their report</button>'+
+    '</div>'+
+    '<div style="overflow-x:auto;"><table class="dtr-table" style="width:100%;font-size:11.5px;min-width:520px;"><thead><tr><th>Staff</th><th>Add-on commission</th><th>Other incentives</th><th>Earned</th><th>Payout</th><th></th></tr></thead><tbody>'+
+    d.staff.map(function(s, k){
+      var it = c.people[s.name].items, a = incSum_(it, true), o = incSum_(it, false), em = incStaffEmail_(s.name);
+      return '<tr><td><strong>'+esc(s.name)+'</strong><div style="font-size:9px;color:var(--muted);">'+esc(em||'no email on file')+'</div></td>'+
+        '<td>'+incPeso(a)+'</td><td>'+incPeso(o)+(o && factor<1?' <span style="font-size:9px;color:var(--gold);">×'+Math.round(factor*100)+'%</span>':'')+'</td>'+
+        '<td>'+incPeso(a+o)+'</td><td><strong>'+incPeso(incPaid_(it, factor))+'</strong></td>'+
+        '<td><button class="btn btn-outline btn-sm" id="inc-mail-'+d.staff.filter(function(x){ return incStaffEmail_(x.name); }).indexOf(s)+'-'+esc(s.name.replace(/\W/g,''))+'" onclick="incEmailReport(\''+escAttr(s.name).replace(/"/g,'&quot;')+'\', this)"'+(em?'':' disabled title="Add an email in Staff first"')+'>📧 Email</button></td></tr>';
+    }).join('')+
+    '</tbody></table></div>'+
+    '<div style="font-size:10px;color:var(--muted);margin-top:8px;">Each email shows only that person\'s own lines: add-on commission, other incentives, what they earned and their payout. Emails go to the address saved in Staff.</div>'+
   '</div>';
 
   var grand = 0;
