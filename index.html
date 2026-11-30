@@ -5051,6 +5051,34 @@ function incSaveInput(field, name, val){
   incRender();
 }
 
+// ── Commission settings, editable per month (saved with that month's counts on this device) ──
+//   comm.rate / seller / doer / fund  percentages (defaults: 10 / 25 / 50 / 25)
+//   noShare[name]   true → this person does not share the incentive fund this month
+//   creditTo[name]  add-ons "Sold by" this person are credited to another staff member, paid to them directly
+//   adjust[name] / adjustNote[name]  a manual ± amount for this month
+function incComm_(inp){
+  var c = (inp && inp.comm) || {};
+  var pct = function(v, d){ v = parseFloat(v); return isFinite(v) && v >= 0 ? v/100 : d; };
+  return { rate: pct(c.rate, INC.commissionRate), seller: pct(c.seller, INC.split.seller), doer: pct(c.doer, INC.split.doer), fund: pct(c.fund, INC.split.fund) };
+}
+function incSaveComm(field, name, val){
+  if(!INC_DATA) return;
+  var inp = INC_DATA.inputs;
+  if(field === 'comm'){ inp.comm = inp.comm || {}; var n = parseFloat(val); if(isFinite(n) && n >= 0) inp.comm[name] = n; else delete inp.comm[name]; }
+  else if(field === 'noShare'){ inp.noShare = inp.noShare || {}; if(val) inp.noShare[name] = true; else delete inp.noShare[name]; }
+  else if(field === 'creditTo'){ inp.creditTo = inp.creditTo || {}; if(val) inp.creditTo[name] = val; else delete inp.creditTo[name]; }
+  else if(field === 'adjust'){ inp.adjust = inp.adjust || {}; var a = parseFloat(val); if(a) inp.adjust[name] = Math.round(a*100)/100; else delete inp.adjust[name]; }
+  else if(field === 'adjustNote'){ inp.adjustNote = inp.adjustNote || {}; if(String(val).trim()) inp.adjustNote[name] = String(val).trim().slice(0,120); else delete inp.adjustNote[name]; }
+  try{ localStorage.setItem('tc_inc_'+INC_DATA.ym, JSON.stringify(inp)); }catch(e){}
+  incRender();
+}
+function incResetComm(){
+  if(!INC_DATA || !confirm('Reset the commission settings for '+incMonthName_(INC_DATA.ym)+' to the standard rules?')) return;
+  ['comm','noShare','creditTo','adjust','adjustNote'].forEach(function(k){ delete INC_DATA.inputs[k]; });
+  try{ localStorage.setItem('tc_inc_'+INC_DATA.ym, JSON.stringify(INC_DATA.inputs)); }catch(e){}
+  incRender();
+}
+
 function incInit(){
   var el = document.getElementById('inc-month');
   if(el && !el.value) el.value = todayPHT().slice(0,7);
@@ -5295,16 +5323,23 @@ function incCompute_(){
   var addonFund = 0, unassigned = 0, staffSold = 0, clientAsked = 0;
   var dayFund = {};   // add-on fund money by the day it was sold
   var toFund = function(l, x){ addonFund += x; dayFund[l.date] = (dayFund[l.date]||0) + x; };
+  var cm = incComm_(inp), credit = inp.creditTo || {}, noShare = inp.noShare || {};
   d.lines.forEach(function(l){
-    var c = l.amount * INC.commissionRate;
-    // Other add-ons: 10% to the fund only when a staff member sold it; client-requested pays nothing
-    if(!l.split){ if(l.soldBy){ toFund(l, c); staffSold++; } else clientAsked++; return; }
-    var seller = c*INC.split.seller, doer = c*INC.split.doer;
-    toFund(l, c*INC.split.fund);
-    if(l.soldBy && people[l.soldBy]) add(l.soldBy, 'Sold '+l.name, l.client+' · '+l.date, seller); else { toFund(l, seller); unassigned++; }
+    var c = l.amount * cm.rate;
+    // This month's settings can credit someone's add-on sales to another staff member, paid to them directly
+    var to = l.soldBy && credit[l.soldBy] && people[credit[l.soldBy]] ? credit[l.soldBy] : null;
+    // Other add-ons: the commission goes to the fund only when a staff member sold it; client-requested pays nothing
+    if(!l.split){
+      if(to){ add(to, 'Credited: '+l.name, 'sold under '+l.soldBy+' · '+l.client+' · '+l.date, c); staffSold++; return; }
+      if(l.soldBy){ toFund(l, c); staffSold++; } else clientAsked++; return;
+    }
+    var seller = c*cm.seller, doer = c*cm.doer;
+    toFund(l, c*cm.fund);
+    var sellerName = to || l.soldBy;
+    if(sellerName && people[sellerName]) add(sellerName, (to?'Credited: ':'Sold ')+l.name, (to?'sold under '+l.soldBy+' · ':'')+l.client+' · '+l.date, seller); else { toFund(l, seller); unassigned++; }
     if(l.doneBy && people[l.doneBy]) add(l.doneBy, 'Did '+l.name, l.client+' · '+l.date, doer); else { toFund(l, doer); unassigned++; }
   });
-  fund.push({ label: 'Add-on commission (10%)', detail: staffSold+' sold by staff'+(clientAsked?' · '+clientAsked+' client-asked or not picked (no commission)':''), amt: addonFund });
+  fund.push({ label: 'Add-on commission ('+Math.round(cm.rate*1000)/10+'%)', detail: staffSold+' sold by staff'+(clientAsked?' · '+clientAsked+' client-asked or not picked (no commission)':''), amt: addonFund });
 
   // Late Fees not invoiced: each one takes ₱200 off the fund of the day the client came in late
   var late = (d.late || []).filter(function(x){ return x.date >= INC.lateFeeStart; }), lateMissed = late.filter(function(x){ return !x.invoiced; }), lateOff = 0;
@@ -5347,6 +5382,12 @@ function incCompute_(){
     add(s.name, 'Team review goal', allReviews ? teamReviews+' of '+allReviews+' new reviews were 5-star ('+revPct+'%) — needs '+INC.teamReviewPct+'%' : 'no new reviews counted yet', revHit ? INC.teamReview : 0);
   });
 
+  // Manual adjustments for this month
+  Object.keys(inp.adjust || {}).forEach(function(nm){
+    var a = parseFloat(inp.adjust[nm]) || 0;
+    if(a && people[nm]) add(nm, 'Adjustment', (inp.adjustNote||{})[nm] || 'set for this month', a);
+  });
+
   // Sharing the fund: each day's add-on money is split equally among the staff clocked in that day.
   // Money with no day (the team bonus, referral / repeat bookings), and any day nobody
   // clocked in, is shared by days worked in the month.
@@ -5355,13 +5396,14 @@ function incCompute_(){
   var shares = {}; d.staff.forEach(function(s){ shares[s.name] = { days: worked(s.name), fromDays: 0, fromPool: 0 }; });
   var pool = fundTotal - addonFund + lateOff, noOneIn = 0;   // late deductions sit in dayFund, not the pool
   Object.keys(dayFund).forEach(function(dt){
-    var who = d.staff.filter(function(s){ return ((d.days||{})[s.name]||{})[dt]; });
+    var who = d.staff.filter(function(s){ return !noShare[s.name] && ((d.days||{})[s.name]||{})[dt]; });
     if(!who.length){ pool += dayFund[dt]; noOneIn += dayFund[dt]; return; }
     who.forEach(function(s){ shares[s.name].fromDays += dayFund[dt]/who.length; });
   });
-  var totalDays = d.staff.reduce(function(t,s){ return t + shares[s.name].days; },0);
+  var totalDays = d.staff.reduce(function(t,s){ return t + (noShare[s.name] ? 0 : shares[s.name].days); },0);
   d.staff.forEach(function(s){
     var sh = shares[s.name];
+    if(noShare[s.name]){ sh.fromPool = 0; sh.total = 0; add(s.name, 'Incentive fund share', 'not sharing the fund this month', 0); return; }
     sh.fromPool = totalDays ? pool * sh.days / totalDays : 0;
     sh.total = Math.max(0, sh.fromDays + sh.fromPool);   // a fund share never goes below zero
     add(s.name, 'Incentive fund share', sh.days+' day'+(sh.days!==1?'s':'')+' clocked in · '+incPeso(sh.fromDays)+' from add-ons sold on those days + '+incPeso(sh.fromPool)+' of the monthly pool', sh.total);
@@ -5413,6 +5455,41 @@ function incRender(){
   var num = function(field, name, val){
     return '<input class="fi" type="number" min="0" step="1" style="width:80px;padding:5px 8px;" value="'+(val||0)+'" onchange="incSaveInput(\''+field+'\','+(name?'\''+escAttr(name)+'\'':'null')+',this.value)">';
   };
+  html += (function(){
+    var c = inp.comm || {}, cm = incComm_(inp);
+    var pctIn = function(key, cur, def){ return '<input class="fi" type="number" min="0" max="100" step="0.5" style="width:70px;padding:4px 8px;" value="'+(c[key]!=null?c[key]:def)+'" onchange="incSaveComm(\'comm\',\''+key+'\',this.value)"> %'; };
+    var splitSum = Math.round((cm.seller+cm.doer+cm.fund)*1000)/10;
+    var others = function(nm){ return d.staff.filter(function(s){ return s.name !== nm; }); };
+    var changed = inp.comm || Object.keys(inp.noShare||{}).length || Object.keys(inp.creditTo||{}).length || Object.keys(inp.adjust||{}).length;
+    return '<div style="'+card+'">'+
+      '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:2px;">'+
+        '<div style="font-size:13px;font-weight:700;color:var(--slate);">⚙️ Commission settings for '+esc(incMonthName_(d.ym))+'</div>'+
+        (changed ? '<button class="btn btn-sm" style="font-size:10px;padding:4px 10px;" onclick="incResetComm()">Reset to standard</button>' : '')+
+      '</div>'+
+      '<div style="font-size:10px;color:var(--muted);margin-bottom:12px;">Applies to '+esc(d.ym)+' only. Saved on this device with the month-end counts.</div>'+
+      '<div style="display:flex;gap:16px;flex-wrap:wrap;font-size:12px;align-items:center;">'+
+        '<label>Commission on add-ons '+pctIn('rate', c.rate, INC.commissionRate*100)+'</label>'+
+        '<span style="color:var(--muted);">Photographer, Photo Edit (5), Acrylic Frame split:</span>'+
+        '<label>seller '+pctIn('seller', c.seller, INC.split.seller*100)+'</label>'+
+        '<label>did it '+pctIn('doer', c.doer, INC.split.doer*100)+'</label>'+
+        '<label>fund '+pctIn('fund', c.fund, INC.split.fund*100)+'</label>'+
+      '</div>'+
+      (splitSum !== 100 ? '<div style="font-size:11px;color:var(--danger);margin-top:6px;">⚠ The split adds up to '+splitSum+'%, not 100%.</div>' : '')+
+      '<div style="overflow-x:auto;margin-top:12px;"><table class="dtr-table" style="width:100%;font-size:11px;min-width:560px;"><thead><tr><th>Staff</th><th>Shares the fund</th><th>Credit their add-on sales to</th><th>Adjustment ₱</th><th>Reason</th></tr></thead><tbody>'+
+        d.staff.map(function(s){
+          var nm = s.name, a = (inp.adjust||{})[nm];
+          return '<tr><td><strong>'+esc(nm)+'</strong></td>'+
+            '<td><input type="checkbox" '+((inp.noShare||{})[nm]?'':'checked')+' onchange="incSaveComm(\'noShare\',\''+escAttr(nm)+'\',!this.checked)"></td>'+
+            '<td><select class="fi" style="padding:4px 6px;font-size:11px;" onchange="incSaveComm(\'creditTo\',\''+escAttr(nm)+'\',this.value)"><option value="">— themselves —</option>'+
+              others(nm).map(function(o){ return '<option value="'+esc(o.name).replace(/"/g,'&quot;')+'"'+((inp.creditTo||{})[nm]===o.name?' selected':'')+'>'+esc(o.name)+'</option>'; }).join('')+'</select></td>'+
+            '<td><input class="fi" type="number" step="1" style="width:90px;padding:4px 8px;" value="'+(a||'')+'" placeholder="0" onchange="incSaveComm(\'adjust\',\''+escAttr(nm)+'\',this.value)"></td>'+
+            '<td><input class="fi" type="text" maxlength="120" style="width:100%;min-width:140px;padding:4px 8px;" value="'+esc((inp.adjustNote||{})[nm]||'').replace(/"/g,'&quot;')+'" placeholder="Why (shown to staff)" onchange="incSaveComm(\'adjustNote\',\''+escAttr(nm)+'\',this.value)"></td></tr>';
+        }).join('')+
+      '</tbody></table></div>'+
+      '<div style="font-size:10px;color:var(--muted);margin-top:6px;">Credited sales pay the full commission straight to the person chosen. Adjustments can be negative. Everything here still goes through the profit check above.</div>'+
+    '</div>';
+  })();
+
   html += '<div style="'+card+'">'+
     '<div style="font-size:13px;font-weight:700;color:var(--slate);margin-bottom:2px;">📝 Month-end counts</div>'+
     '<div style="font-size:10px;color:var(--muted);margin-bottom:12px;">Enter these at month end. Saved on this device for '+esc(d.ym)+'.</div>'+
