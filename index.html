@@ -5143,12 +5143,18 @@ var INC_NOTE_TAG = '[[INCENTIVES ';
 function isIncNote_(n){ return String((n && n.note) || '').indexOf(INC_NOTE_TAG) === 0; }
 // Profit target for a month: set per month in the Incentives tab, 40% unless changed
 function incTarget_(){ var g = parseFloat(INC_DATA && INC_DATA.inputs && INC_DATA.inputs.gate); return g > 0 ? g/100 : INC.gateMargin; }
-function incGate_(c){
+// Add-on commission is always paid in full, whatever the profit. Only the other incentives
+// depend on the profit target: they are scaled to whatever room is left after the add-ons.
+var incSum_ = function(items, addon){ return items.reduce(function(a,i){ return a + (!!i.addon === addon ? i.amt : 0); },0); };
+function incGateInfo_(c){
   var d = INC_DATA, net = d.revenue - d.expenses;
-  var owed = d.staff.reduce(function(t,s){ return t + c.people[s.name].items.reduce(function(a,i){ return a+i.amt; },0); },0);
-  var room = Math.max(0, net - incTarget_()*d.revenue);
-  return owed > 0 ? Math.min(1, room/owed) : (room > 0 ? 1 : 0);
+  var addon = 0, owed = 0;
+  d.staff.forEach(function(s){ var it = c.people[s.name].items; addon += incSum_(it, true); owed += incSum_(it, false); });
+  var room = Math.max(0, net - addon - incTarget_()*d.revenue);
+  return { addon: addon, owed: owed, room: room, factor: owed > 0 ? Math.min(1, room/owed) : (room > 0 ? 1 : 0) };
 }
+function incGate_(c){ return incGateInfo_(c).factor; }
+function incPaid_(items, factor){ return Math.round((incSum_(items, true) + incSum_(items, false)*factor)*100)/100; }
 async function incPublish(){
   if(!INC_DATA) return;
   var d = INC_DATA, c = incCompute_(), factor = incGate_(c), ym = d.ym, tag = INC_NOTE_TAG + ym + ']] ';
@@ -5161,7 +5167,7 @@ async function incPublish(){
   for(var k=0; k<d.staff.length; k++){
     var s = d.staff[k], items = c.people[s.name].items;
     var earned = items.reduce(function(a,i){ return a+i.amt; },0);
-    var body = { m: ym, st: factor >= 1 ? 'on' : 'not', e: Math.round(earned*100)/100, p: Math.round(earned*factor*100)/100,
+    var body = { m: ym, st: factor >= 1 ? 'on' : 'not', e: Math.round(earned*100)/100, p: incPaid_(items, factor),
       pr: d.range.to < d.range.monthEnd ? d.range.to : '',   // month still running: progress so far, as of this date
       i: items.map(function(i){ return [i.label, i.detail, Math.round(i.amt*100)/100]; }) };
     try{
@@ -5220,7 +5226,7 @@ async function loadMyIncentives(){
               (on ? 'Keep it up: the studio is on track for its profit goal.' : 'The studio is not yet on track for its profit goal. More add-ons and bookings in the second half can still get us there.')+
               ' Final figures come after the month ends.</div>'
           : on ? '' : '<div style="font-size:10.5px;color:var(--muted);margin-top:8px;line-height:1.5;">'+
-            (b.p ? 'The studio didn\'t fully reach its profit goal this month, so every bonus was reduced by the same share.' : 'The studio didn\'t reach its profit goal this month, so no incentives are paid. Your results still count toward your performance.')+'</div>')+
+            (b.p > 0 && b.p < b.e ? 'The studio didn\'t fully reach its profit goal this month. Your add-on commission is paid in full; the other bonuses were reduced by the same share.' : b.p > 0 ? 'The studio didn\'t fully reach its profit goal this month, but you are paid in full.' : 'The studio didn\'t reach its profit goal this month, so only add-on commission is paid. Your results still count toward your performance.')+'</div>')+
         '</div>';
       return idx === 0 ? card : '<details style="margin-bottom:10px;"><summary style="font-size:12px;cursor:pointer;color:var(--muted);">'+esc(incMonthName_(ym))+' '+esc(ym.slice(0,4))+' · '+incPeso(b.p)+'</summary>'+card+'</details>';
     }).join('');
@@ -5317,7 +5323,7 @@ function incCompute_(){
   var d = INC_DATA, inp = d.inputs, people = {};
   d.staff.forEach(function(s){ people[s.name] = { rec: s, items: [] }; });
   var fund = [];
-  var add = function(name, label, detail, amt){ if(people[name]) people[name].items.push({ label: label, detail: detail, amt: amt }); };
+  var add = function(name, label, detail, amt, addon){ if(people[name]) people[name].items.push({ label: label, detail: detail, amt: amt, addon: !!addon }); };
 
   // Add-on commission
   var addonFund = 0, unassigned = 0, staffSold = 0, clientAsked = 0;
@@ -5330,14 +5336,14 @@ function incCompute_(){
     var to = l.soldBy && credit[l.soldBy] && people[credit[l.soldBy]] ? credit[l.soldBy] : null;
     // Other add-ons: the commission goes to the fund only when a staff member sold it; client-requested pays nothing
     if(!l.split){
-      if(to){ add(to, 'Credited: '+l.name, 'sold under '+l.soldBy+' · '+l.client+' · '+l.date, c); staffSold++; return; }
+      if(to){ add(to, 'Credited: '+l.name, 'sold under '+l.soldBy+' · '+l.client+' · '+l.date, c, true); staffSold++; return; }
       if(l.soldBy){ toFund(l, c); staffSold++; } else clientAsked++; return;
     }
     var seller = c*cm.seller, doer = c*cm.doer;
     toFund(l, c*cm.fund);
     var sellerName = to || l.soldBy;
-    if(sellerName && people[sellerName]) add(sellerName, (to?'Credited: ':'Sold ')+l.name, (to?'sold under '+l.soldBy+' · ':'')+l.client+' · '+l.date, seller); else { toFund(l, seller); unassigned++; }
-    if(l.doneBy && people[l.doneBy]) add(l.doneBy, 'Did '+l.name, l.client+' · '+l.date, doer); else { toFund(l, doer); unassigned++; }
+    if(sellerName && people[sellerName]) add(sellerName, (to?'Credited: ':'Sold ')+l.name, (to?'sold under '+l.soldBy+' · ':'')+l.client+' · '+l.date, seller, true); else { toFund(l, seller); unassigned++; }
+    if(l.doneBy && people[l.doneBy]) add(l.doneBy, 'Did '+l.name, l.client+' · '+l.date, doer, true); else { toFund(l, doer); unassigned++; }
   });
   fund.push({ label: 'Add-on commission ('+Math.round(cm.rate*1000)/10+'%)', detail: staffSold+' sold by staff'+(clientAsked?' · '+clientAsked+' client-asked or not picked (no commission)':''), amt: addonFund });
 
@@ -5403,10 +5409,15 @@ function incCompute_(){
   var totalDays = d.staff.reduce(function(t,s){ return t + (noShare[s.name] ? 0 : shares[s.name].days); },0);
   d.staff.forEach(function(s){
     var sh = shares[s.name];
-    if(noShare[s.name]){ sh.fromPool = 0; sh.total = 0; add(s.name, 'Incentive fund share', 'not sharing the fund this month', 0); return; }
+    if(noShare[s.name]){ sh.fromPool = 0; sh.total = 0; add(s.name, 'Add-on fund share', 'not sharing the fund this month', 0, true); return; }
     sh.fromPool = totalDays ? pool * sh.days / totalDays : 0;
-    sh.total = Math.max(0, sh.fromDays + sh.fromPool);   // a fund share never goes below zero
-    add(s.name, 'Incentive fund share', sh.days+' day'+(sh.days!==1?'s':'')+' clocked in · '+incPeso(sh.fromDays)+' from add-ons sold on those days + '+incPeso(sh.fromPool)+' of the monthly pool', sh.total);
+    // Add-on money (sold on their days, plus their part of days nobody clocked in) is always paid;
+    // the team bonus / referral part of the pool still depends on the profit target.
+    var addonPart = Math.max(0, sh.fromDays + (totalDays ? noOneIn * sh.days / totalDays : 0));   // never below zero
+    var bonusPart = Math.max(0, sh.fromPool - (totalDays ? noOneIn * sh.days / totalDays : 0));
+    sh.total = addonPart + bonusPart;
+    add(s.name, 'Add-on fund share', sh.days+' day'+(sh.days!==1?'s':'')+' clocked in · add-ons sold on those days'+(noOneIn?' + part of days nobody clocked in':''), addonPart, true);
+    if(bonusPart) add(s.name, 'Bonus pool share', 'team bonus / referral bookings, shared by days worked', bonusPart);
   });
   return { people: people, fund: fund, fundTotal: fundTotal, shares: shares, pool: pool, noOneIn: noOneIn, unassigned: unassigned, fbPct: fbPct };
 }
@@ -5417,17 +5428,16 @@ function incRender(){
   var net = d.revenue - d.expenses;
   var margin = d.revenue > 0 ? net / d.revenue : 0;
   var c = incCompute_();
-  // Pay in full only if the studio still keeps 40% afterwards; otherwise scale every amount down to fit.
-  var owed = d.staff.reduce(function(t,s){ return t + c.people[s.name].items.reduce(function(a,i){ return a+i.amt; },0); },0);
+  // Add-on commission is always paid. The other incentives are paid in full only if the studio
+  // still keeps the profit target afterwards; otherwise they are scaled down to fit.
+  var gi = incGateInfo_(c), owed = gi.owed, room = gi.room, factor = gi.factor, addonOwed = gi.addon;
   var target = incTarget_();
-  var room = Math.max(0, net - target*d.revenue);
-  var factor = owed > 0 ? Math.min(1, room/owed) : (room > 0 ? 1 : 0);
   var pass = factor > 0;
   var gatePct = Math.round(target*1000)/10;
-  var afterMargin = d.revenue > 0 ? (net - owed*factor)/d.revenue : 0;
+  var afterMargin = d.revenue > 0 ? (net - addonOwed - owed*factor)/d.revenue : 0;
   var gateBadge = factor >= 1 ? '✓ Paid in full'
-               : factor > 0 ? '⚠ Paid at '+Math.round(factor*100)+'% to keep '+gatePct+'%'
-               : '✗ Under '+gatePct+'% — no incentives this month';
+               : factor > 0 ? '⚠ Other incentives paid at '+Math.round(factor*100)+'% to keep '+gatePct+'%'
+               : '✗ Under '+gatePct+'% — add-on commission only this month';
   var gateCol = factor >= 1 ? 'var(--success)' : factor > 0 ? 'var(--gold)' : 'var(--danger)';
   var inp = d.inputs;
   var card = 'background:var(--white);border:1px solid var(--border);border-radius:12px;padding:16px;margin-bottom:14px;';
@@ -5448,7 +5458,7 @@ function incRender(){
     '<label style="display:flex;align-items:center;gap:8px;font-size:11px;margin-top:10px;">Profit target for '+esc(incMonthName_(d.ym))+':'+
       '<input class="fi" type="number" min="1" max="90" step="1" style="width:70px;padding:4px 8px;" value="'+gatePct+'" onchange="incSaveInput(\'gate\',null,this.value)"> %'+
       '<span style="color:var(--muted);">(default '+Math.round(INC.gateMargin*100)+'%)</span></label>'+
-    '<div style="font-size:10px;color:var(--muted);margin-top:8px;">Earned '+incPeso(owed)+' · room above '+gatePct+'%: '+incPeso(room)+(pass&&factor<1?' · every amount is paid at '+Math.round(factor*100)+'%':'')+'</div>'+
+    '<div style="font-size:10px;color:var(--muted);margin-top:8px;">Add-on commission '+incPeso(addonOwed)+' (always paid) · other incentives earned '+incPeso(owed)+' · room above '+gatePct+'% after add-ons: '+incPeso(room)+(pass&&factor<1?' · other incentives paid at '+Math.round(factor*100)+'%':'')+'</div>'+
     (d.range.to < d.range.monthEnd ? '<div style="font-size:10px;color:var(--muted);margin-top:8px;">Month still running — figures are up to today.</div>' : '')+
   '</div>';
 
@@ -5533,21 +5543,21 @@ function incRender(){
   html += '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:14px;">';
   d.staff.forEach(function(s){
     var p = c.people[s.name], total = p.items.reduce(function(t,i){ return t+i.amt; },0);
-    var paid = Math.round(total*factor*100)/100; grand += paid;
+    var paid = incPaid_(p.items, factor); grand += paid;
+    var full = paid >= Math.round(total*100)/100 - 0.005;
     var safe = String(s.name).replace(/\\/g,'\\\\').replace(/'/g,"\\'").replace(/"/g,'&quot;');
     html += '<div style="'+card+'margin:0;">'+
       '<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;margin-bottom:8px;">'+
         '<div><div style="font-size:14px;font-weight:800;color:var(--slate);">'+esc(s.name)+'</div><div style="font-size:10px;color:var(--muted);">'+esc(s.role||'')+' · '+esc(s.type||'')+'</div></div>'+
-        '<div style="text-align:right;"><div style="font-size:20px;font-weight:800;color:'+(pass?'var(--success)':'var(--muted)')+';'+(pass?'':'text-decoration:line-through;')+'">'+incPeso(pass?paid:total)+'</div>'+
-        (!pass?'<div style="font-size:9px;color:var(--danger);">not paid — studio under '+gatePct+'%</div>'
-          : factor<1?'<div style="font-size:9px;color:var(--gold);">earned '+incPeso(total)+' · paid at '+Math.round(factor*100)+'%</div>':'')+'</div>'+
+        '<div style="text-align:right;"><div style="font-size:20px;font-weight:800;color:'+(paid>0||full?'var(--success)':'var(--muted)')+';">'+incPeso(paid)+'</div>'+
+        (full ? '' : '<div style="font-size:9px;color:'+(pass?'var(--gold)':'var(--danger)')+';">earned '+incPeso(total)+' · '+(pass?'other incentives paid at '+Math.round(factor*100)+'%':'add-on commission only — studio under '+gatePct+'%')+'</div>')+'</div>'+
       '</div>'+
       p.items.map(function(i){
         return '<div style="display:flex;justify-content:space-between;gap:8px;font-size:11.5px;padding:5px 0;border-top:1px solid var(--border);'+(i.amt?'':'color:var(--muted);')+'">'+
           '<span>'+(i.amt?'✓ ':'· ')+esc(i.label)+'<div style="font-size:9.5px;color:var(--muted);">'+esc(i.detail)+'</div></span>'+
           '<strong style="white-space:nowrap;">'+(i.amt?incPeso(i.amt):'—')+'</strong></div>';
       }).join('')+
-      (pass && paid > 0 && d.range.to >= d.range.monthEnd ? '<button class="btn btn-sm" style="margin-top:10px;background:linear-gradient(135deg,#3d8c6e,#2f6d55);color:#fff;font-weight:700;border:none;" onclick="openPayoutModal(\''+safe+'\','+paid+',\''+d.range.from+'\',\''+d.range.monthEnd+'\')">💰 Record Incentive Payout</button>' : '')+
+      (paid > 0 && d.range.to >= d.range.monthEnd ? '<button class="btn btn-sm" style="margin-top:10px;background:linear-gradient(135deg,#3d8c6e,#2f6d55);color:#fff;font-weight:700;border:none;" onclick="openPayoutModal(\''+safe+'\','+paid+',\''+d.range.from+'\',\''+d.range.monthEnd+'\')">💰 Record Incentive Payout</button>' : '')+
     '</div>';
   });
   html += '</div>';
