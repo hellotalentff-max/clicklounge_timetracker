@@ -4960,7 +4960,8 @@ var INC = {
   referral: 75, referralCap: 750,                // team: each referral / repeat booking, into the fund
   lateFee: 200, lateGraceMin: 15,                // client late over 15 min and no Late Fee invoiced → off that day's fund
   lateHmuEarlyMin: 90,                           // hair & makeup packages are due 1.5 hours before the slot
-  lateFeeStart: '2026-11-06'                     // late arrivals before this date are not deducted
+  lateFeeStart: '2026-11-06',                    // late arrivals before this date are not deducted
+  directFrom: '2026-11'                          // from this month, plain add-ons pay the seller directly (before: into the fund)
 };
 var INC_DATA = null;
 
@@ -5334,10 +5335,15 @@ function incCompute_(){
     var c = l.amount * cm.rate;
     // This month's settings can credit someone's add-on sales to another staff member, paid to them directly
     var to = l.soldBy && credit[l.soldBy] && people[credit[l.soldBy]] ? credit[l.soldBy] : null;
-    // Other add-ons: the commission goes to the fund only when a staff member sold it; client-requested pays nothing
+    // Other add-ons: the full commission goes to the staff member who sold it (from INC.directFrom;
+    // before that it went to the fund). Client-requested or no seller picked pays nothing.
     if(!l.split){
       if(to){ add(to, 'Credited: '+l.name, 'sold under '+l.soldBy+' · '+l.client+' · '+l.date, c, true); staffSold++; return; }
-      if(l.soldBy){ toFund(l, c); staffSold++; } else clientAsked++; return;
+      if(!l.soldBy){ clientAsked++; return; }
+      staffSold++;
+      if(d.ym >= INC.directFrom && people[l.soldBy]) add(l.soldBy, 'Sold '+l.name, l.client+' · '+l.date, c, true);
+      else toFund(l, c);
+      return;
     }
     var seller = c*cm.seller, doer = c*cm.doer;
     toFund(l, c*cm.fund);
@@ -5345,7 +5351,7 @@ function incCompute_(){
     if(sellerName && people[sellerName]) add(sellerName, (to?'Credited: ':'Sold ')+l.name, (to?'sold under '+l.soldBy+' · ':'')+l.client+' · '+l.date, seller, true); else { toFund(l, seller); unassigned++; }
     if(l.doneBy && people[l.doneBy]) add(l.doneBy, 'Did '+l.name, l.client+' · '+l.date, doer, true); else { toFund(l, doer); unassigned++; }
   });
-  fund.push({ label: 'Add-on commission ('+Math.round(cm.rate*1000)/10+'%)', detail: staffSold+' sold by staff'+(clientAsked?' · '+clientAsked+' client-asked or not picked (no commission)':''), amt: addonFund });
+  fund.push({ label: d.ym >= INC.directFrom ? 'Add-on commission into the fund' : 'Add-on commission ('+Math.round(cm.rate*1000)/10+'%)', detail: (d.ym >= INC.directFrom ? 'fund part of Photographer / Photo Edit (5) / Acrylic Frame; other add-ons are paid to the seller · ' : '')+staffSold+' sold by staff'+(clientAsked?' · '+clientAsked+' client-asked or not picked (no commission)':''), amt: addonFund });
 
   // Late Fees not invoiced: each one takes ₱200 off the bonus pool (team bonus, referrals), never off add-on commission
   var late = (d.late || []).filter(function(x){ return x.date >= INC.lateFeeStart; }), lateMissed = late.filter(function(x){ return !x.invoiced; }), lateOff = 0;
