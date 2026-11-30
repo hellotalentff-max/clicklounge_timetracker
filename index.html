@@ -5347,12 +5347,11 @@ function incCompute_(){
   });
   fund.push({ label: 'Add-on commission ('+Math.round(cm.rate*1000)/10+'%)', detail: staffSold+' sold by staff'+(clientAsked?' · '+clientAsked+' client-asked or not picked (no commission)':''), amt: addonFund });
 
-  // Late Fees not invoiced: each one takes ₱200 off the fund of the day the client came in late
+  // Late Fees not invoiced: each one takes ₱200 off the bonus pool (team bonus, referrals), never off add-on commission
   var late = (d.late || []).filter(function(x){ return x.date >= INC.lateFeeStart; }), lateMissed = late.filter(function(x){ return !x.invoiced; }), lateOff = 0;
-  lateMissed.forEach(function(x){ toFund(x, -INC.lateFee); lateOff += INC.lateFee; });
-  addonFund += lateOff;   // toFund already took it off; keep addonFund as the add-on commission alone
+  lateMissed.forEach(function(){ lateOff += INC.lateFee; });
   if(late.length) fund.push({ label: 'Late Fees not invoiced', detail: late.length+' late client'+(late.length!==1?'s':'')+' · '+(late.length-lateMissed.length)+' invoiced · '+lateMissed.length+' not invoiced × −'+incPeso(INC.lateFee)+
-    (lateMissed.length ? ' ('+lateMissed.map(function(x){ return x.client+' '+x.date.slice(5); }).join(', ')+')' : ''), amt: -lateOff });
+    (lateMissed.length ? ' ('+lateMissed.map(function(x){ return x.client+' '+x.date.slice(5); }).join(', ')+') · off the bonus pool only, never add-on commission' : ''), amt: -lateOff });
 
   var teamReviews = parseFloat(inp.teamReviews)||0, allReviews = parseFloat(inp.allReviews)||0;
   var revPct = allReviews > 0 ? Math.floor(Math.min(teamReviews, allReviews) / allReviews * 100) : 0;
@@ -5400,7 +5399,7 @@ function incCompute_(){
   var fundTotal = fund.reduce(function(t,f){ return t+f.amt; },0);
   var worked = function(name){ return Object.keys((d.days||{})[name]||{}).length; };
   var shares = {}; d.staff.forEach(function(s){ shares[s.name] = { days: worked(s.name), fromDays: 0, fromPool: 0 }; });
-  var pool = fundTotal - addonFund + lateOff, noOneIn = 0;   // late deductions sit in dayFund, not the pool
+  var pool = Math.max(0, fundTotal - addonFund), noOneIn = 0;   // bonus money minus missed Late Fees, never below zero
   Object.keys(dayFund).forEach(function(dt){
     var who = d.staff.filter(function(s){ return !noShare[s.name] && ((d.days||{})[s.name]||{})[dt]; });
     if(!who.length){ pool += dayFund[dt]; noOneIn += dayFund[dt]; return; }
@@ -5533,7 +5532,7 @@ function incRender(){
     '<div style="font-size:12px;"><strong>'+incPeso(c.fundTotal)+'</strong> <span style="color:var(--muted);">→ shared by days clocked in</span></div></div>'+
     c.fund.map(function(f){ return '<div style="display:flex;justify-content:space-between;font-size:12px;padding:5px 0;border-top:1px solid var(--border);"><span>'+esc(f.label)+' <span style="color:var(--muted);font-size:10px;">'+esc(f.detail)+'</span></span><strong'+(f.amt<0?' style="color:var(--danger);"':'')+'>'+(f.amt<0?'−'+incPeso(-f.amt):incPeso(f.amt))+'</strong></div>'; }).join('')+
     (c.unassigned ? '<div style="font-size:10px;color:var(--gold);margin-top:6px;">⚠ '+c.unassigned+' Photographer / Photo Edit / Acrylic Frame share'+(c.unassigned!==1?'s':'')+' had no "Sold by" or "Done by" in the POS, so '+(c.unassigned!==1?'they went':'it went')+' to the fund.</div>' : '')+
-    '<div style="font-size:10.5px;color:var(--muted);margin:10px 0 4px;">Each day\'s add-on money goes, in equal parts, to whoever was clocked in that day; a Late Fee that wasn\'t invoiced takes ₱'+INC.lateFee+' off that day. The team bonus, referral / repeat bookings'+(c.noOneIn?', and '+incPeso(c.noOneIn)+' from days nobody clocked in,':'')+' make up the monthly pool ('+incPeso(c.pool)+'), shared by days worked.</div>'+
+    '<div style="font-size:10.5px;color:var(--muted);margin:10px 0 4px;">Each day\'s add-on money goes, in equal parts, to whoever was clocked in that day; a Late Fee that wasn\'t invoiced takes ₱'+INC.lateFee+' off the monthly pool, never off add-on commission. The team bonus, referral / repeat bookings'+(c.noOneIn?', and '+incPeso(c.noOneIn)+' from days nobody clocked in,':'')+' make up the monthly pool ('+incPeso(c.pool)+'), shared by days worked.</div>'+
     d.staff.map(function(s){ var sh = c.shares[s.name];
       return '<div style="display:flex;justify-content:space-between;font-size:12px;padding:4px 0;border-top:1px dashed var(--border);"><span>'+esc(s.name)+' <span style="color:var(--muted);font-size:10px;">'+sh.days+' day'+(sh.days!==1?'s':'')+' · '+incPeso(sh.fromDays)+' + '+incPeso(sh.fromPool)+'</span></span><strong>'+incPeso(sh.total)+'</strong></div>';
     }).join('')+
