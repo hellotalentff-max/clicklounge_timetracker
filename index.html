@@ -1048,6 +1048,8 @@ button:disabled{opacity:.5;cursor:default;}
         <select class="fi" id="ae-template" onchange="onApplicantEmailTemplateChange()">
           <option value="interview">🗓 Interview Invitation</option>
           <option value="decline">✗ Decline — Position Unavailable</option>
+          <option value="followup">📎 Missing info / can't open link</option>
+          <option value="workinterview">🧪 Working interview + test week</option>
           <option value="missinginfo">📋 Missing Information Needed</option>
         </select>
       </div>
@@ -1058,6 +1060,29 @@ button:disabled{opacity:.5;cursor:default;}
           <div class="fg"><label class="fl">Interview Time</label><input class="fi" type="time" id="ae-int-time"></div>
         </div>
         <div class="fg"><label class="fl">Location / Notes (optional)</label><input class="fi" id="ae-int-notes" placeholder="e.g. ClickLounge Studio, bring valid ID"></div>
+      </div>
+
+      <div id="ae-fields-followup" style="display:none;">
+        <div class="fg"><label class="fl">Links we couldn't open</label>
+          <label style="display:flex;align-items:center;gap:8px;font-size:12px;margin:4px 0;"><input type="checkbox" id="ae-fu-resume"> Resume</label>
+          <label style="display:flex;align-items:center;gap:8px;font-size:12px;margin:4px 0;"><input type="checkbox" id="ae-fu-portfolio"> Portfolio</label>
+        </div>
+        <div class="fg"><label class="fl">Anything else missing? (optional)</label>
+          <textarea class="fi" id="ae-fu-missing" rows="3" placeholder="e.g. Valid ID, a few sample photos, your availability"></textarea>
+        </div>
+      </div>
+
+      <div id="ae-fields-workinterview" style="display:none;">
+        <div class="aform-grid">
+          <div class="fg"><label class="fl">Working interview date</label><input class="fi" type="date" id="ae-wi-date"></div>
+          <div class="fg"><label class="fl">Start time</label><input class="fi" type="time" id="ae-wi-time"></div>
+        </div>
+        <div class="aform-grid">
+          <div class="fg"><label class="fl">Test week length (days)</label><input class="fi" type="number" min="1" max="10" id="ae-wi-days" value="5"></div>
+          <div class="fg"><label class="fl">Pay for test days (optional)</label><input class="fi" id="ae-wi-pay" placeholder="e.g. ₱400 per day"></div>
+        </div>
+        <div class="fg"><label class="fl">What to bring (optional)</label><input class="fi" id="ae-wi-bring" placeholder="e.g. Valid ID, black top, your own laptop if you edit"></div>
+        <div class="fg"><label class="fl">Extra note (optional)</label><textarea class="fi" id="ae-wi-notes" rows="2" placeholder="Shown in a box near the end of the email"></textarea></div>
       </div>
 
       <div id="ae-fields-missinginfo" style="display:none;">
@@ -3206,6 +3231,7 @@ function renderApplicants(){
         '<div style="display:flex;gap:6px;" onclick="event.stopPropagation()">'+
           '<button class="btn btn-sm" onclick="openApplicantDetail(\''+escAttr(a.id)+'\')">👁 View Details</button>'+
           '<button class="btn btn-sm" onclick="openApplicantEmailModal(\''+escAttr(a.id)+'\')" '+(a.email?'':'disabled title="No email on file"')+'>📧 Email</button>'+
+          '<button class="btn btn-sm" onclick="openApplicantEmailModal(\''+escAttr(a.id)+'\',\'followup\')" '+(a.email?'':'disabled title="No email on file"')+' title="Ask for missing info or a link we can\'t open">📎 Ask for info</button>'+
           '<button class="btn btn-t btn-sm" onclick="openApproveApplicantModal(\''+escAttr(a.id)+'\')">✅ Approve</button>'+
           '<button class="btn btn-d btn-sm" onclick="rejectApplicant(\''+escAttr(a.id)+'\',\''+escAttr(a.name)+'\')">✗ Reject</button>'+
         '</div>'+
@@ -3397,15 +3423,21 @@ function closeApplicantDetail(){
 }
 
 // ── APPLICANT EMAIL MODAL — interview invite / decline / missing info ──
-function openApplicantEmailModal(applicantId){
+function openApplicantEmailModal(applicantId, tpl){
   var a = (ADMIN_DATA.staff||[]).find(function(s){ return s.id===applicantId && s.status==='pending'; });
   if(!a){ showToast('Applicant not found'); return; }
   if(!a.email){ showToast('No email on file for '+a.name); return; }
   document.getElementById('ae-id').value = a.id;
   document.getElementById('ae-email').value = a.email;
   document.getElementById('ae-name').textContent = a.name;
-  document.getElementById('ae-template').value = 'interview';
+  document.getElementById('ae-template').value = tpl || 'interview';
   var today = todayPHT();
+  ['ae-fu-resume','ae-fu-portfolio'].forEach(function(i){ document.getElementById(i).checked = false; });
+  document.getElementById('ae-fu-missing').value = '';
+  document.getElementById('ae-wi-date').value = today;
+  document.getElementById('ae-wi-time').value = '10:00';
+  document.getElementById('ae-wi-days').value = '5';
+  ['ae-wi-pay','ae-wi-bring','ae-wi-notes'].forEach(function(i){ document.getElementById(i).value = ''; });
   document.getElementById('ae-int-date').value = today;
   document.getElementById('ae-int-time').value = '10:00';
   document.getElementById('ae-int-notes').value = '';
@@ -3422,10 +3454,14 @@ function onApplicantEmailTemplateChange(){
   var t = document.getElementById('ae-template').value;
   document.getElementById('ae-fields-interview').style.display   = (t==='interview')   ? '' : 'none';
   document.getElementById('ae-fields-missinginfo').style.display = (t==='missinginfo') ? '' : 'none';
+  document.getElementById('ae-fields-followup').style.display = (t==='followup') ? '' : 'none';
+  document.getElementById('ae-fields-workinterview').style.display = (t==='workinterview') ? '' : 'none';
   var previews = {
     interview:   'Invites the applicant to an interview at the date/time you set below.',
     decline:     'Lets the applicant know the position is no longer available — a polite, generic decline.',
-    missinginfo: 'Asks the applicant to send the specific missing information you list below.'
+    missinginfo: 'Asks the applicant to send the specific missing information you list below.',
+    followup:    'Tells the applicant we could not open their resume/portfolio link, shows how to share it as "Anyone with the link" (or attach the file), and lists anything else missing.',
+    workinterview: 'Invites the applicant to a one-day working interview in the studio, then explains the test week that follows if it goes well (what we look at, pay if you set it). Asks them to reply to confirm.'
   };
   document.getElementById('ae-preview').textContent = previews[t] || '';
 }
@@ -3449,6 +3485,19 @@ async function sendApplicantEmail(){
     var missing = document.getElementById('ae-missing-notes').value.trim();
     if(!missing){ showToast('List what information is missing.'); return; }
     payload.missingInfo = missing;
+  } else if(template==='followup'){
+    payload.badResume = document.getElementById('ae-fu-resume').checked ? 1 : '';
+    payload.badPortfolio = document.getElementById('ae-fu-portfolio').checked ? 1 : '';
+    payload.missingInfo = document.getElementById('ae-fu-missing').value.trim();
+    if(!payload.badResume && !payload.badPortfolio && !payload.missingInfo){ showToast('Tick a link or list what is missing.'); return; }
+  } else if(template==='workinterview'){
+    payload.wiDate = document.getElementById('ae-wi-date').value;
+    payload.wiTime = document.getElementById('ae-wi-time').value;
+    if(!payload.wiDate || !payload.wiTime){ showToast('Pick the working interview date and time.'); return; }
+    payload.testDays = document.getElementById('ae-wi-days').value || '5';
+    payload.testPay = document.getElementById('ae-wi-pay').value.trim();
+    payload.wiBring = document.getElementById('ae-wi-bring').value.trim();
+    payload.wiNotes = document.getElementById('ae-wi-notes').value.trim();
   }
 
   var btn = document.getElementById('ae-send-btn');
