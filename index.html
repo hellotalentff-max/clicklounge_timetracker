@@ -3259,6 +3259,7 @@ function renderApplicants(){
         (a.resumeUrl?'<a href="'+esc(a.resumeUrl)+'" target="_blank" style="color:var(--teal);text-decoration:none;">📄 View Resume</a>':'')+
         (a.photoUrl?'<a href="'+esc(a.photoUrl)+'" target="_blank" style="color:var(--teal);text-decoration:none;">📷 View Photo</a>':'')+
       '</div>' : '')+
+      (a.appLog ? '<div style="margin-top:10px;font-size:11px;color:var(--slate);background:var(--light);border-radius:8px;padding:6px 10px;">🗂 Latest: '+esc(String(a.appLog).trim().split('\n').pop())+'</div>' : '')+
       '<div style="margin-top:10px;font-size:10px;color:var(--muted);text-align:right;font-style:italic;">Click anywhere to see all details · Submitted: '+esc(a.hired||'—')+'</div>'+
     '</div>';
   }).join('');
@@ -3415,6 +3416,18 @@ function openApplicantDetail(id){
       }).join('') : '<div style="padding:12px;color:var(--muted);font-style:italic;font-size:12px;">No documents uploaded</div>')+
     '</div>'+
 
+    sectionTitle('🗂 Follow-ups & Info Received')+
+      '<div id="ad-applog" style="padding:10px 12px;font-size:12px;line-height:1.7;">'+aeLogHtml_(a.appLog)+'</div>'+
+      '<div style="padding:10px 12px;border-top:1px solid var(--light2);">'+
+        '<div class="fg"><label class="fl">Add what the applicant sent (or a note)</label><textarea class="fi" id="ad-note" rows="3" placeholder="e.g. Sent valid ID by email; portfolio now opens; available from Dec 10"></textarea></div>'+
+        '<div class="aform-grid">'+
+          '<div class="fg"><label class="fl">New resume link (optional)</label><input class="fi" id="ad-resume" placeholder="https://…"></div>'+
+          '<div class="fg"><label class="fl">New portfolio link (optional)</label><input class="fi" id="ad-portfolio" placeholder="https://…"></div>'+
+        '</div>'+
+        '<div style="text-align:right;"><button class="btn btn-t btn-sm" id="ad-save" onclick="saveApplicantInfo(\''+escAttr(a.id)+'\')">➕ Add to application</button></div>'+
+      '</div>'+
+    '</div>'+
+
     ((a.applicantNotes||freeNotes) ? sectionTitle('📝 Notes from Applicant')+row('Notes', '<em style="color:var(--slate);white-space:pre-wrap;">"'+autolink(a.applicantNotes||freeNotes)+'"</em>')+'</div>' : '')+
 
     '<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:18px;padding-top:14px;border-top:1px solid var(--border);">'+
@@ -3427,6 +3440,43 @@ function openApplicantDetail(id){
   // Render in our custom modal
   document.getElementById('applicant-detail-body').innerHTML = html;
   document.getElementById('applicant-detail-bg').classList.add('open');
+}
+
+// ── Applicant log (2026-12-01): emails sent + info received, stored in the Staff sheet "Applicant Log" column ──
+function aeLogHtml_(log){
+  var lines = String(log||'').split('\n').filter(function(l){ return l.trim(); });
+  if(!lines.length) return '<span style="color:var(--muted);font-style:italic;">Nothing yet. Emails you send from here and info you add below show up in this list.</span>';
+  return lines.map(function(l){
+    var h = esc(l).replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1" target="_blank" style="color:var(--teal);word-break:break-all;">$1</a>');
+    h = h.replace(/^(\d{4}-\d{2}-\d{2} \d{2}:\d{2})/, '<span style="color:var(--muted);">$1</span>');
+    return '<div style="padding:4px 0;border-bottom:1px dashed var(--light2);">'+h+'</div>';
+  }).join('');
+}
+async function saveApplicantInfo(id){
+  var note = (document.getElementById('ad-note').value||'').trim();
+  var resume = (document.getElementById('ad-resume').value||'').trim();
+  var portfolio = (document.getElementById('ad-portfolio').value||'').trim();
+  if(!note && !resume && !portfolio){ showToast('Type what they sent, or paste a new link.'); return; }
+  var btn = document.getElementById('ad-save'); btn.disabled = true; btn.textContent = 'Saving…';
+  try{
+    var r = await gas('addApplicantInfo', { adminPin:ADMIN_PIN_STORED, id:id, note:note, resumeUrl:resume, portfolioUrl:portfolio });
+    if(!r.ok) throw new Error(r.error);
+    var a = (ADMIN_DATA.staff||[]).find(function(s){ return s.id===id; });
+    if(a){ a.appLog = r.appLog; if(r.resumeUrl) a.resumeUrl = r.resumeUrl; }
+    showToast('✅ Added to the application');
+    try{ renderApplicants(); }catch(_){}
+    openApplicantDetail(id);
+  }catch(e){
+    showToast('❌ '+e.message);
+    btn.disabled = false; btn.textContent = '➕ Add to application';
+  }
+}
+function aeLogEmail_(id, subject, note){
+  var a = (ADMIN_DATA.staff||[]).find(function(s){ return s.id===id; });
+  if(!a) return;
+  var d = new Date(), pad = function(n){ return (n<10?'0':'')+n; };
+  var stamp = d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate())+' '+pad(d.getHours())+':'+pad(d.getMinutes());
+  a.appLog = (a.appLog ? String(a.appLog).trim()+'\n' : '') + stamp + ' · 📧 Emailed: ' + subject + (note ? ' (' + note + ')' : '');
 }
 
 function closeApplicantDetail(){
@@ -3571,6 +3621,22 @@ async function sendApplicantEmail(){
   if(!subject || !body){ showToast('The email needs a subject and a message.'); return; }
   if(/\(list what is missing\)/.test(body)){ showToast('Replace "(list what is missing)" first.'); return; }
   var payload = { adminPin:ADMIN_PIN_STORED, id:id, email:email, name:name, template:'custom', subject:subject, body:body };
+  var tplUsed = document.getElementById('ae-template').value, logNote = '';
+  if(tplUsed==='followup'){
+    var ask = [];
+    if(document.getElementById('ae-fu-resume').checked) ask.push("resume link (couldn't open)");
+    if(document.getElementById('ae-fu-portfolio').checked) ask.push("portfolio link (couldn't open)");
+    if(aeV_('ae-fu-missing')) ask.push(aeV_('ae-fu-missing'));
+    logNote = 'asked for: ' + ask.join('; ');
+  } else if(tplUsed==='missinginfo'){
+    logNote = 'asked for: ' + aeV_('ae-missing-notes');
+  } else if(tplUsed==='workinterview'){
+    logNote = 'working interview ' + aeV_('ae-wi-date') + ' ' + aeTime_(aeV_('ae-wi-time')) + (aeV_('ae-wi-pay') ? ', ' + aeV_('ae-wi-pay') + '/' + (aeV_('ae-wi-hours')||'6') + 'h' : '');
+  } else if(tplUsed==='interview'){
+    logNote = 'interview ' + aeV_('ae-int-date') + ' ' + aeTime_(aeV_('ae-int-time'));
+  }
+  logNote = logNote.replace(/\s+/g,' ').slice(0,280);
+  if(logNote) payload.logNote = logNote;
 
   var btn = document.getElementById('ae-send-btn');
   btn.disabled = true; btn.textContent = 'Sending…';
@@ -3578,6 +3644,8 @@ async function sendApplicantEmail(){
     var r = await gas('sendApplicantEmail', payload);
     if(!r.ok) throw new Error(r.error);
     showToast('📧 Email sent to '+email);
+    aeLogEmail_(id, subject, logNote);
+    try{ renderApplicants(); }catch(_){}
     closeApplicantEmailModal();
   }catch(e){
     showToast('❌ '+e.message);
