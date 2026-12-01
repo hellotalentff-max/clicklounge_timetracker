@@ -1035,7 +1035,7 @@ button:disabled{opacity:.5;cursor:default;}
 
 <!-- ── Applicant Email Modal ── -->
 <div class="pm-bg" id="ae-modal-bg" onclick="if(event.target===this)closeApplicantEmailModal()">
-  <div class="pm" style="max-width:480px;">
+  <div class="pm" style="max-width:560px;">
     <div class="pm-h">
       <span>📧 Email <span id="ae-name"></span></span>
       <button onclick="closeApplicantEmailModal()" style="background:rgba(255,255,255,.12);border:none;color:var(--cream);border-radius:6px;padding:4px 10px;cursor:pointer;">✕</button>
@@ -1079,8 +1079,9 @@ button:disabled{opacity:.5;cursor:default;}
         </div>
         <div class="aform-grid">
           <div class="fg"><label class="fl">Test week length (days)</label><input class="fi" type="number" min="1" max="10" id="ae-wi-days" value="5"></div>
-          <div class="fg"><label class="fl">Pay for test days (optional)</label><input class="fi" id="ae-wi-pay" placeholder="e.g. ₱400 per day"></div>
+          <div class="fg"><label class="fl">Hours per day</label><input class="fi" type="number" min="1" max="12" id="ae-wi-hours" value="6"></div>
         </div>
+        <div class="fg"><label class="fl">Pay per day (blank = not mentioned)</label><input class="fi" id="ae-wi-pay" value="₱350"></div>
         <div class="fg"><label class="fl">What to bring (optional)</label><input class="fi" id="ae-wi-bring" placeholder="e.g. Valid ID, black top, your own laptop if you edit"></div>
         <div class="fg"><label class="fl">Extra note (optional)</label><textarea class="fi" id="ae-wi-notes" rows="2" placeholder="Shown in a box near the end of the email"></textarea></div>
       </div>
@@ -1092,6 +1093,16 @@ button:disabled{opacity:.5;cursor:default;}
       </div>
 
       <div style="background:var(--light);border-radius:8px;padding:10px 12px;font-size:11px;color:var(--muted);margin-top:4px;" id="ae-preview"></div>
+
+      <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border);">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+          <span style="font-size:12px;font-weight:700;color:var(--dark);">✏️ Email — edit anything before sending</span>
+          <button class="btn btn-sm" type="button" onclick="aeFillDraft_(true)" title="Throw away your edits and rebuild from the template">↺ Reset to template</button>
+        </div>
+        <div class="fg"><label class="fl">Subject</label><input class="fi" id="ae-subject" oninput="aeEdited_=true"></div>
+        <div class="fg"><label class="fl">Message</label><textarea class="fi" id="ae-body" rows="14" style="font-family:inherit;line-height:1.55;" oninput="aeEdited_=true"></textarea></div>
+        <div style="font-size:10px;color:var(--muted);line-height:1.6;">Blank line = new paragraph · start a line with "- " for a bullet · **text** = bold. The studio header and footer are added automatically.</div>
+      </div>
 
       <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:16px;padding-top:14px;border-top:1px solid var(--border);">
         <button class="btn" onclick="closeApplicantEmailModal()">Cancel</button>
@@ -1156,7 +1167,7 @@ function gasCallTo_(url, action, payload, withKey, timeoutMs){
   if(payload){
     Object.keys(payload).forEach(function(k){
       var v = payload[k];
-      if(v !== undefined && v !== null && v !== ''){
+      if(v !== undefined && v !== null && v !== '' && String(v).length <= 300){
         u += '&' + encodeURIComponent(k) + '=' + encodeURIComponent(String(v));
       }
     });
@@ -3431,13 +3442,16 @@ function openApplicantEmailModal(applicantId, tpl){
   document.getElementById('ae-email').value = a.email;
   document.getElementById('ae-name').textContent = a.name;
   document.getElementById('ae-template').value = tpl || 'interview';
+  aeEdited_ = false;
   var today = todayPHT();
   ['ae-fu-resume','ae-fu-portfolio'].forEach(function(i){ document.getElementById(i).checked = false; });
   document.getElementById('ae-fu-missing').value = '';
   document.getElementById('ae-wi-date').value = today;
   document.getElementById('ae-wi-time').value = '10:00';
   document.getElementById('ae-wi-days').value = '5';
-  ['ae-wi-pay','ae-wi-bring','ae-wi-notes'].forEach(function(i){ document.getElementById(i).value = ''; });
+  document.getElementById('ae-wi-hours').value = '6';
+  document.getElementById('ae-wi-pay').value = '₱350';
+  ['ae-wi-bring','ae-wi-notes'].forEach(function(i){ document.getElementById(i).value = ''; });
   document.getElementById('ae-int-date').value = today;
   document.getElementById('ae-int-time').value = '10:00';
   document.getElementById('ae-int-notes').value = '';
@@ -3446,6 +3460,14 @@ function openApplicantEmailModal(applicantId, tpl){
   document.getElementById('ae-modal-bg').classList.add('open');
 }
 
+document.addEventListener('input', function(e){
+  var t = e.target; if(!t || !t.id || !/^ae-(int|fu|wi|missing)/.test(t.id)) return;
+  aeFillDraft_(false);
+});
+document.addEventListener('change', function(e){
+  var t = e.target; if(!t || !t.id || !/^ae-(int|fu|wi|missing)/.test(t.id)) return;
+  aeFillDraft_(false);
+});
 function closeApplicantEmailModal(){
   document.getElementById('ae-modal-bg').classList.remove('open');
 }
@@ -3464,41 +3486,91 @@ function onApplicantEmailTemplateChange(){
     workinterview: 'Invites the applicant to a one-day working interview in the studio, then explains the test week that follows if it goes well (what we look at, pay if you set it). Asks them to reply to confirm.'
   };
   document.getElementById('ae-preview').textContent = previews[t] || '';
+  aeFillDraft_(true);
+}
+
+// ── Editable draft (2026-12-01): templates are built here as plain text, the owner can edit,
+//    and the script sends it as template 'custom' (wraps it in the studio header/footer).
+var aeEdited_ = false;
+function aeV_(id){ var e = document.getElementById(id); return e ? String(e.value||'').trim() : ''; }
+function aeDate_(s){ if(!s) return ''; var d = new Date(s+'T00:00:00'); return isNaN(d) ? s : d.toLocaleDateString('en-US',{weekday:'long',month:'long',day:'numeric',year:'numeric'}); }
+function aeTime_(s){ if(!s) return ''; var h = +s.split(':')[0], m = s.split(':')[1]||'00'; return ((h%12)||12)+':'+m+(h<12?' AM':' PM'); }
+function aeBuildDraft_(){
+  var t = document.getElementById('ae-template').value;
+  var full = (document.getElementById('ae-name').textContent||'').trim();
+  var hi = 'Hi ' + (full || 'there') + ',\n\n';
+  var bye = '\n\nThank you,\nClickLounge Studio';
+  if(t==='interview'){
+    var notes = aeV_('ae-int-notes');
+    return { subject:'ClickLounge Studio — Interview Invitation', body: hi +
+      'Thank you for applying to ClickLounge Studio! We would like to invite you for an interview.\n\n' +
+      '- **Date:** ' + aeDate_(aeV_('ae-int-date')) + '\n- **Time:** ' + aeTime_(aeV_('ae-int-time')) + (notes ? '\n- **Notes:** ' + notes : '') + '\n\n' +
+      'Please reply to this email to confirm your attendance. If the schedule does not work for you, let us know and we will find another time.\n\nWe look forward to meeting you!' + bye };
+  }
+  if(t==='decline'){
+    return { subject:'ClickLounge Studio — Application Update', body: hi +
+      'Thank you for your interest in joining ClickLounge Studio and for taking the time to apply.\n\n' +
+      'After careful review, we regret to inform you that the position you applied for is currently unavailable. This is not a reflection of your qualifications, and we encourage you to apply again in the future should a suitable opening arise.\n\n' +
+      'We wish you the best in your job search!' + bye };
+  }
+  if(t==='missinginfo'){
+    return { subject:'ClickLounge Studio — Additional Information Needed', body: hi +
+      'Thank you for applying to ClickLounge Studio! To continue with your application, we need the following information:\n\n' +
+      (aeV_('ae-missing-notes') || '(list what is missing)') + '\n\n' +
+      'Please reply to this email with the details at your earliest convenience so we can proceed with your application.' + bye };
+  }
+  if(t==='followup'){
+    var links = [];
+    if(document.getElementById('ae-fu-resume').checked) links.push('your resume');
+    if(document.getElementById('ae-fu-portfolio').checked) links.push('your portfolio');
+    var miss = aeV_('ae-fu-missing');
+    return { subject:'ClickLounge Studio — We need a little more from you', body: hi +
+      'Thank you for applying to ClickLounge Studio! We are reviewing your application and need a little more from you before we can continue.\n\n' +
+      (links.length ? '**We could not open ' + links.join(' and ') + '.** The link may be private or may have expired. You can fix it in one of these ways:\n\n' +
+        '- In Google Drive, click **Share**, then under General access choose **Anyone with the link** (Viewer), and send us the link again.\n' +
+        '- Or reply to this email with the file attached (PDF or images are fine).\n\n' : '') +
+      (miss ? '**Please also send:**\n\n' + miss + '\n\n' : '') +
+      'Just reply to this email. Once we have it, we will continue reviewing your application.' + bye };
+  }
+  if(t==='workinterview'){
+    var days = parseInt(aeV_('ae-wi-days'),10) || 5, hrs = parseInt(aeV_('ae-wi-hours'),10) || 6;
+    var pay = aeV_('ae-wi-pay'), bring = aeV_('ae-wi-bring'), extra = aeV_('ae-wi-notes');
+    return { subject:'ClickLounge Studio — Working Interview Invitation', body: hi +
+      'Thank you for applying to ClickLounge Studio! We liked your application and would like to invite you to a **working interview**. You will spend the day with our team in the studio and help with real sessions, so we can see how you work and you can see what the job is really like.\n\n' +
+      '- **Date:** ' + aeDate_(aeV_('ae-wi-date')) + '\n' +
+      '- **Time:** ' + aeTime_(aeV_('ae-wi-time')) + ' (' + hrs + ' hours)\n' +
+      '- **Where:** ClickLounge Studio' +
+      (pay ? '\n- **Pay:** ' + pay + ' for the ' + hrs + '-hour day' : '') +
+      (bring ? '\n- **Bring:** ' + bring : '') + '\n\n' +
+      '**After the working interview: a ' + days + '-day test week**\n\n' +
+      'If the working interview goes well, we will invite you to a ' + days + '-day test week with us. Each day is a ' + hrs + '-hour shift on the tasks of the role you applied for, with guidance from our team.' +
+      (pay ? ' You will be paid ' + pay + ' for each ' + hrs + '-hour day.' : '') + '\n\n' +
+      'During the test week we will look at:\n\n' +
+      '- Punctuality and reliability\n- How you treat our clients\n- Quality and care in your work\n- How quickly you learn and take feedback\n- Teamwork with the rest of the staff\n\n' +
+      'At the end of the test week we will sit down with you, share our feedback, and let you know if we can offer you the position.\n\n' +
+      (extra ? extra + '\n\n' : '') +
+      '**Please reply to this email to confirm you can make it.** If the schedule does not work for you, reply with a day and time that does.\n\nWe look forward to working with you!' + bye };
+  }
+  return { subject:'', body:'' };
+}
+function aeFillDraft_(force){
+  if(aeEdited_ && !force) return;
+  if(aeEdited_ && force && !confirm('Replace your edits with the template text?')) return;
+  var d = aeBuildDraft_();
+  document.getElementById('ae-subject').value = d.subject;
+  document.getElementById('ae-body').value = d.body;
+  aeEdited_ = false;
 }
 
 async function sendApplicantEmail(){
-  var id       = document.getElementById('ae-id').value;
-  var email    = document.getElementById('ae-email').value;
-  var name     = document.getElementById('ae-name').textContent;
-  var template = document.getElementById('ae-template').value;
-
-  var payload = { adminPin:ADMIN_PIN_STORED, id:id, email:email, name:name, template:template };
-
-  if(template==='interview'){
-    var d = document.getElementById('ae-int-date').value;
-    var t = document.getElementById('ae-int-time').value;
-    if(!d || !t){ showToast('Pick an interview date and time.'); return; }
-    payload.interviewDate = d;
-    payload.interviewTime = t;
-    payload.interviewNotes = document.getElementById('ae-int-notes').value.trim();
-  } else if(template==='missinginfo'){
-    var missing = document.getElementById('ae-missing-notes').value.trim();
-    if(!missing){ showToast('List what information is missing.'); return; }
-    payload.missingInfo = missing;
-  } else if(template==='followup'){
-    payload.badResume = document.getElementById('ae-fu-resume').checked ? 1 : '';
-    payload.badPortfolio = document.getElementById('ae-fu-portfolio').checked ? 1 : '';
-    payload.missingInfo = document.getElementById('ae-fu-missing').value.trim();
-    if(!payload.badResume && !payload.badPortfolio && !payload.missingInfo){ showToast('Tick a link or list what is missing.'); return; }
-  } else if(template==='workinterview'){
-    payload.wiDate = document.getElementById('ae-wi-date').value;
-    payload.wiTime = document.getElementById('ae-wi-time').value;
-    if(!payload.wiDate || !payload.wiTime){ showToast('Pick the working interview date and time.'); return; }
-    payload.testDays = document.getElementById('ae-wi-days').value || '5';
-    payload.testPay = document.getElementById('ae-wi-pay').value.trim();
-    payload.wiBring = document.getElementById('ae-wi-bring').value.trim();
-    payload.wiNotes = document.getElementById('ae-wi-notes').value.trim();
-  }
+  var id      = document.getElementById('ae-id').value;
+  var email   = document.getElementById('ae-email').value;
+  var name    = document.getElementById('ae-name').textContent;
+  var subject = aeV_('ae-subject');
+  var body    = String(document.getElementById('ae-body').value||'').trim();
+  if(!subject || !body){ showToast('The email needs a subject and a message.'); return; }
+  if(/\(list what is missing\)/.test(body)){ showToast('Replace "(list what is missing)" first.'); return; }
+  var payload = { adminPin:ADMIN_PIN_STORED, id:id, email:email, name:name, template:'custom', subject:subject, body:body };
 
   var btn = document.getElementById('ae-send-btn');
   btn.disabled = true; btn.textContent = 'Sending…';
