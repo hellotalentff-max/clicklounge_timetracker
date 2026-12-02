@@ -1102,6 +1102,10 @@ button:disabled{opacity:.5;cursor:default;}
         <div class="fg"><label class="fl">Subject</label><input class="fi" id="ae-subject" oninput="aeEdited_=true"></div>
         <div class="fg"><label class="fl">Message</label><textarea class="fi" id="ae-body" rows="14" style="font-family:inherit;line-height:1.55;" oninput="aeEdited_=true"></textarea></div>
         <div style="font-size:10px;color:var(--muted);line-height:1.6;">Blank line = new paragraph · start a line with "- " for a bullet · **text** = bold. The studio header and footer are added automatically.</div>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px;">
+          <button class="btn btn-sm" type="button" onclick="aeInsertUpdateLink_()">🔗 Insert update link</button>
+          <span style="font-size:10px;color:var(--muted);line-height:1.5;flex:1;min-width:200px;">A line with <b>[UPDATE LINK]</b> becomes a button in the email. What they send through it goes straight into their application (🗂 Follow-ups).</span>
+        </div>
       </div>
 
       <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:16px;padding-top:14px;border-top:1px solid var(--border);">
@@ -3259,7 +3263,7 @@ function renderApplicants(){
         (a.resumeUrl?'<a href="'+esc(a.resumeUrl)+'" target="_blank" style="color:var(--teal);text-decoration:none;">📄 View Resume</a>':'')+
         (a.photoUrl?'<a href="'+esc(a.photoUrl)+'" target="_blank" style="color:var(--teal);text-decoration:none;">📷 View Photo</a>':'')+
       '</div>' : '')+
-      (a.appLog ? '<div style="margin-top:10px;font-size:11px;color:var(--slate);background:var(--light);border-radius:8px;padding:6px 10px;">🗂 Latest: '+esc(String(a.appLog).trim().split('\n').pop())+'</div>' : '')+
+      (a.appLog ? (function(){ var last = String(a.appLog).trim().split('\n').pop(), fa = /📨 From applicant/.test(last); return '<div style="margin-top:10px;font-size:11px;color:var(--slate);background:'+(fa?'rgba(81,137,125,.14)':'var(--light)')+';border-radius:8px;padding:6px 10px;'+(fa?'font-weight:600;':'')+'">'+(fa?'📨 New from applicant: ':'🗂 Latest: ')+esc(last.replace(/📨 From applicant: /,''))+'</div>'; })() : '')+
       '<div style="margin-top:10px;font-size:10px;color:var(--muted);text-align:right;font-style:italic;">Click anywhere to see all details · Submitted: '+esc(a.hired||'—')+'</div>'+
     '</div>';
   }).join('');
@@ -3449,7 +3453,8 @@ function aeLogHtml_(log){
   return lines.map(function(l){
     var h = esc(l).replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1" target="_blank" style="color:var(--teal);word-break:break-all;">$1</a>');
     h = h.replace(/^(\d{4}-\d{2}-\d{2} \d{2}:\d{2})/, '<span style="color:var(--muted);">$1</span>');
-    return '<div style="padding:4px 0;border-bottom:1px dashed var(--light2);">'+h+'</div>';
+    var fromApp = /📨 From applicant/.test(l);
+    return '<div style="padding:4px 0;border-bottom:1px dashed var(--light2);'+(fromApp?'background:rgba(81,137,125,.08);font-weight:600;':'')+'">'+h+'</div>';
   }).join('');
 }
 async function saveApplicantInfo(id){
@@ -3567,7 +3572,7 @@ function aeBuildDraft_(){
     return { subject:'ClickLounge Studio — Additional Information Needed', body: hi +
       'Thank you for applying to ClickLounge Studio! To continue with your application, we need the following information:\n\n' +
       (aeV_('ae-missing-notes') || '(list what is missing)') + '\n\n' +
-      'Please reply to this email with the details at your earliest convenience so we can proceed with your application.' + bye };
+      'Tap the button below to send them to us. They go straight into your application. You can also reply to this email.\n\n[UPDATE LINK]\n\nOnce we have it, we will continue with your application.' + bye };
   }
   if(t==='followup'){
     var links = [];
@@ -3577,10 +3582,10 @@ function aeBuildDraft_(){
     return { subject:'ClickLounge Studio — We need a little more from you', body: hi +
       'Thank you for applying to ClickLounge Studio! We are reviewing your application and need a little more from you before we can continue.\n\n' +
       (links.length ? '**We could not open ' + links.join(' and ') + '.** The link may be private or may have expired. You can fix it in one of these ways:\n\n' +
-        '- In Google Drive, click **Share**, then under General access choose **Anyone with the link** (Viewer), and send us the link again.\n' +
+        '- In Google Drive, click **Share**, then under General access choose **Anyone with the link** (Viewer), and send us the new link using the button below.\n' +
         '- Or reply to this email with the file attached (PDF or images are fine).\n\n' : '') +
       (miss ? '**Please also send:**\n\n' + miss + '\n\n' : '') +
-      'Just reply to this email. Once we have it, we will continue reviewing your application.' + bye };
+      'Tap the button below to send your links and details. They go straight into your application:\n\n[UPDATE LINK]\n\nOnce we have it, we will continue reviewing your application.' + bye };
   }
   if(t==='workinterview'){
     var days = parseInt(aeV_('ae-wi-days'),10) || 5, hrs = parseInt(aeV_('ae-wi-hours'),10) || 6;
@@ -3602,6 +3607,14 @@ function aeBuildDraft_(){
       '**Please reply to this email to confirm you can make it.** If the schedule does not work for you, reply with a day and time that does.\n\nWe look forward to working with you!' + bye };
   }
   return { subject:'', body:'' };
+}
+function aeInsertUpdateLink_(){
+  var ta = document.getElementById('ae-body'), v = ta.value;
+  if(/\[UPDATE LINK\]/i.test(v)){ showToast('The update link is already in the message.'); return; }
+  var at = typeof ta.selectionStart === 'number' ? ta.selectionStart : v.length;
+  var ins = '\n\n[UPDATE LINK]\n\n';
+  ta.value = (v.slice(0, at).replace(/\s+$/,'') + ins + v.slice(at).replace(/^\s+/,'')).replace(/^\s+/,'');
+  aeEdited_ = true; ta.focus();
 }
 function aeFillDraft_(force){
   if(aeEdited_ && !force) return;
