@@ -1073,12 +1073,22 @@ button:disabled{opacity:.5;cursor:default;}
       <div class="fg" style="margin-bottom:14px;">
         <label class="fl">Template</label>
         <select class="fi" id="ae-template" onchange="onApplicantEmailTemplateChange()">
+          <option value="meetbook">💻 Online interview (Google Meet) — pick a slot</option>
           <option value="interview">🗓 Interview Invitation</option>
           <option value="decline">✗ Decline — Position Unavailable</option>
           <option value="followup">📎 Missing info / can't open link</option>
           <option value="workinterview">🧪 Working interview + test week</option>
           <option value="missinginfo">📋 Missing Information Needed</option>
         </select>
+      </div>
+
+      <div id="ae-fields-meetbook" style="display:none;">
+        <div class="fg"><label class="fl">Booking calendar link</label><input class="fi" id="ae-mb-url" placeholder="https://calendar.google.com/calendar/appointments/schedules/…"></div>
+        <div class="aform-grid">
+          <div class="fg"><label class="fl">Interview length</label><input class="fi" id="ae-mb-len" value="30 minutes"></div>
+          <div class="fg"><label class="fl">Book by (optional)</label><input class="fi" type="date" id="ae-mb-by"></div>
+        </div>
+        <div class="fg"><label class="fl">Extra note (optional)</label><input class="fi" id="ae-mb-notes" placeholder="e.g. Please have your portfolio ready to share"></div>
       </div>
 
       <div id="ae-fields-interview">
@@ -1131,7 +1141,7 @@ button:disabled{opacity:.5;cursor:default;}
         <div style="font-size:10px;color:var(--muted);line-height:1.6;">Blank line = new paragraph · start a line with "- " for a bullet · **text** = bold. The studio header and footer are added automatically.</div>
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px;">
           <button class="btn btn-sm" type="button" onclick="aeInsertUpdateLink_()">🔗 Insert update link</button>
-          <span style="font-size:10px;color:var(--muted);line-height:1.5;flex:1;min-width:200px;">A line with <b>[UPDATE LINK]</b> becomes a button in the email. What they send through it goes straight into their application (🗂 Follow-ups).</span>
+          <span style="font-size:10px;color:var(--muted);line-height:1.5;flex:1;min-width:200px;">A line with <b>[UPDATE LINK]</b> becomes a button in the email; so does <b>[BUTTON: Label | https://link]</b>. What they send through it goes straight into their application (🗂 Follow-ups).</span>
         </div>
       </div>
 
@@ -3746,17 +3756,20 @@ function openApplicantEmailModal(applicantId, tpl){
   document.getElementById('ae-int-date').value = today;
   document.getElementById('ae-int-time').value = '10:00';
   document.getElementById('ae-int-notes').value = '';
+  document.getElementById('ae-mb-url').value = localStorage.getItem('tc_meet_book_url') || 'https://calendar.google.com/calendar/u/0/appointments/schedules/AcZssZ0K71Y7-SASfha12gi5Kvkl67ILO08GxJOVXLEpRNU4OE-S4SLX5xnYftNCmU2Vu4PzSMAy_iwl';
+  document.getElementById('ae-mb-len').value = '30 minutes';
+  ['ae-mb-by','ae-mb-notes'].forEach(function(i){ document.getElementById(i).value = ''; });
   document.getElementById('ae-missing-notes').value = '';
   onApplicantEmailTemplateChange();
   document.getElementById('ae-modal-bg').classList.add('open');
 }
 
 document.addEventListener('input', function(e){
-  var t = e.target; if(!t || !t.id || !/^ae-(int|fu|wi|missing)/.test(t.id)) return;
+  var t = e.target; if(!t || !t.id || !/^ae-(int|fu|wi|missing|mb)/.test(t.id)) return;
   aeFillDraft_(false);
 });
 document.addEventListener('change', function(e){
-  var t = e.target; if(!t || !t.id || !/^ae-(int|fu|wi|missing)/.test(t.id)) return;
+  var t = e.target; if(!t || !t.id || !/^ae-(int|fu|wi|missing|mb)/.test(t.id)) return;
   aeFillDraft_(false);
 });
 function closeApplicantEmailModal(){
@@ -3766,10 +3779,12 @@ function closeApplicantEmailModal(){
 function onApplicantEmailTemplateChange(){
   var t = document.getElementById('ae-template').value;
   document.getElementById('ae-fields-interview').style.display   = (t==='interview')   ? '' : 'none';
+  document.getElementById('ae-fields-meetbook').style.display = (t==='meetbook') ? '' : 'none';
   document.getElementById('ae-fields-missinginfo').style.display = (t==='missinginfo') ? '' : 'none';
   document.getElementById('ae-fields-followup').style.display = (t==='followup') ? '' : 'none';
   document.getElementById('ae-fields-workinterview').style.display = (t==='workinterview') ? '' : 'none';
   var previews = {
+    meetbook:    'Invites the applicant to an online interview on Google Meet and gives them a button to pick their own time in your booking calendar. Google sends them the Meet link after they book.',
     interview:   'Invites the applicant to an interview at the date/time you set below.',
     decline:     'Lets the applicant know the position is no longer available — a polite, generic decline.',
     missinginfo: 'Asks the applicant to send the specific missing information you list below.',
@@ -3791,6 +3806,21 @@ function aeBuildDraft_(){
   var full = (document.getElementById('ae-name').textContent||'').trim();
   var hi = 'Hi ' + (full || 'there') + ',\n\n';
   var bye = '\n\nThank you,\nClickLounge Studio';
+  if(t==='meetbook'){
+    var url = aeV_('ae-mb-url'), len = aeV_('ae-mb-len') || '30 minutes', by = aeV_('ae-mb-by'), mbn = aeV_('ae-mb-notes');
+    return { subject:'ClickLounge Studio — Online Interview: please pick your time', body: hi +
+      'Thank you for applying to ClickLounge Studio! We enjoyed reading your application and would like to invite you to a short **online interview on Google Meet** (about ' + len + ').\n\n' +
+      '**Please choose the time that works best for you** using the button below' + (by ? ', and book by ' + aeDate_(by) : '') + ':\n\n' +
+      '[BUTTON: 📅 Choose my interview time | ' + (url || '(paste the booking link)') + ']\n\n' +
+      'After you book, Google Calendar will email you a confirmation with the **Google Meet link**. Just open that link at your interview time.\n\n' +
+      'Before the interview:\n\n' +
+      '- Use a phone or laptop with a working camera and microphone\n' +
+      '- Find a quiet, well-lit place with a stable internet connection\n' +
+      '- Join a few minutes early\n' +
+      '- Have your resume and portfolio ready to share if you have them\n\n' +
+      (mbn ? mbn + '\n\n' : '') +
+      'If none of the available times work for you, just reply to this email and we will find another time.\n\nWe look forward to talking with you!' + bye };
+  }
   if(t==='interview'){
     var notes = aeV_('ae-int-notes');
     return { subject:'ClickLounge Studio — Interview Invitation', body: hi +
@@ -3869,9 +3899,13 @@ async function sendApplicantEmail(){
   var body    = String(document.getElementById('ae-body').value||'').trim();
   if(!subject || !body){ showToast('The email needs a subject and a message.'); return; }
   if(/\(list what is missing\)/.test(body)){ showToast('Replace "(list what is missing)" first.'); return; }
+  if(/\(paste the booking link\)/.test(body)){ showToast('Paste the booking calendar link first.'); return; }
   var payload = { adminPin:ADMIN_PIN_STORED, id:id, email:email, name:name, template:'custom', subject:subject, body:body };
   var tplUsed = document.getElementById('ae-template').value, logNote = '';
-  if(tplUsed==='followup'){
+  if(tplUsed==='meetbook'){
+    logNote = 'sent Google Meet booking link (online interview)';
+    if(/^https?:\/\//.test(aeV_('ae-mb-url'))) try{ localStorage.setItem('tc_meet_book_url', aeV_('ae-mb-url')); }catch(_){}
+  } else if(tplUsed==='followup'){
     var ask = [];
     if(document.getElementById('ae-fu-resume').checked) ask.push("resume link (couldn't open)");
     if(document.getElementById('ae-fu-portfolio').checked) ask.push("portfolio link (couldn't open)");
