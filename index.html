@@ -1034,6 +1034,33 @@ button:disabled{opacity:.5;cursor:default;}
 </div>
 
 <!-- ── Applicant Email Modal ── -->
+<div class="pm-bg" id="apt-modal-bg" onclick="if(event.target===this)closeApplicantTracker()">
+  <div class="pm" style="max-width:600px;">
+    <div class="pm-h">
+      <span>📝 <span id="apt-name"></span> <span id="apt-role" style="font-weight:400;font-size:11px;opacity:.7;"></span></span>
+      <button onclick="closeApplicantTracker()" style="background:rgba(255,255,255,.12);border:none;color:var(--cream);border-radius:6px;padding:4px 10px;cursor:pointer;">✕</button>
+    </div>
+    <div class="pm-b">
+      <div class="fg"><label class="fl">Stage</label><select class="fi" id="apt-stage"></select></div>
+      <div style="font-size:12px;font-weight:700;color:var(--teal);margin:14px 0 6px;">📅 Interviews & trial days</div>
+      <div id="apt-iv"></div>
+      <button class="btn btn-sm" type="button" onclick="aptAddIv_()">➕ Add interview / trial day</button>
+      <div style="font-size:10px;color:var(--muted);margin-top:4px;">Interviews you send by email are added here automatically.</div>
+      <div style="display:flex;justify-content:space-between;align-items:baseline;margin:16px 0 4px;gap:10px;flex-wrap:wrap;">
+        <div style="font-size:12px;font-weight:700;color:var(--teal);">⭐ Scoring sheet <span style="font-weight:400;font-size:10px;color:var(--muted);">1 = poor · 3 = okay · 5 = excellent · tap again to clear</span></div>
+        <div id="apt-total"></div>
+      </div>
+      <div id="apt-crit"></div>
+      <div style="font-size:12px;font-weight:700;color:var(--teal);margin:16px 0 6px;">🧭 Leaning</div>
+      <div id="apt-lean" style="display:flex;gap:6px;flex-wrap:wrap;"></div>
+      <div class="fg" style="margin-top:14px;"><label class="fl">Interview notes</label><textarea class="fi" id="apt-notes" rows="4" maxlength="3000" placeholder="Strengths, concerns, what they said, expected pay, availability…"></textarea></div>
+      <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:16px;padding-top:14px;border-top:1px solid var(--border);">
+        <button class="btn" onclick="closeApplicantTracker()">Cancel</button>
+        <button class="btn btn-t" id="apt-save" onclick="saveApplicantTracker()">💾 Save</button>
+      </div>
+    </div>
+  </div>
+</div>
 <div class="pm-bg" id="ae-modal-bg" onclick="if(event.target===this)closeApplicantEmailModal()">
   <div class="pm" style="max-width:560px;">
     <div class="pm-h">
@@ -3226,7 +3253,10 @@ function renderApplicants(){
     '</div>';
   }
 
-  el.innerHTML = compareBar + applicants.map(function(a){
+  var board = aptBoard_(applicants);
+  var shown = aptFilter_==='all' ? applicants : applicants.filter(function(a){ return aptGet_(a).stage===aptFilter_; });
+  if(!shown.length && aptFilter_!=='all'){ aptFilter_ = 'all'; shown = applicants; board = aptBoard_(applicants); }
+  el.innerHTML = board + compareBar + shown.map(function(a){
     var bday = a.birthday ? ' · 🎂 ' + esc(a.birthday) : '';
     var subFields = [];
     if(a.address) subFields.push('🏠 '+esc(a.address));
@@ -3245,12 +3275,14 @@ function renderApplicants(){
         '</div>'+
         '<div style="display:flex;gap:6px;" onclick="event.stopPropagation()">'+
           '<button class="btn btn-sm" onclick="openApplicantDetail(\''+escAttr(a.id)+'\')">👁 View Details</button>'+
+          '<button class="btn btn-sm" onclick="openApplicantTracker(\''+escAttr(a.id)+'\')">📝 Track & score</button>'+
           '<button class="btn btn-sm" onclick="openApplicantEmailModal(\''+escAttr(a.id)+'\')" '+(a.email?'':'disabled title="No email on file"')+'>📧 Email</button>'+
           '<button class="btn btn-sm" onclick="openApplicantEmailModal(\''+escAttr(a.id)+'\',\'followup\')" '+(a.email?'':'disabled title="No email on file"')+' title="Ask for missing info or a link we can\'t open">📎 Ask for info</button>'+
           '<button class="btn btn-t btn-sm" onclick="openApproveApplicantModal(\''+escAttr(a.id)+'\')">✅ Approve</button>'+
           '<button class="btn btn-d btn-sm" onclick="rejectApplicant(\''+escAttr(a.id)+'\',\''+escAttr(a.name)+'\')">✗ Reject</button>'+
         '</div>'+
       '</div>'+
+      aptChips_(a)+
       '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;font-size:11px;">'+
         '<div style="color:var(--slate);">📧 '+esc(a.email||'No email')+'</div>'+
         '<div style="color:var(--slate);">📱 '+esc(a.phone||'No phone')+'</div>'+
@@ -3267,6 +3299,210 @@ function renderApplicants(){
       '<div style="margin-top:10px;font-size:10px;color:var(--muted);text-align:right;font-style:italic;">Click anywhere to see all details · Submitted: '+esc(a.hired||'—')+'</div>'+
     '</div>';
   }).join('');
+}
+
+// ══ APPLICANT TRACKER (2026-12-01): interview schedule, stage, scoring sheet, who you lean towards.
+//    Saved per applicant as JSON in the Staff sheet column "Applicant Tracker" (key appTrack).
+var APT_STAGES = [
+  ['new','🆕 New'], ['info','📎 Waiting for info'], ['interview','📅 Interview set'], ['interviewed','💬 Interviewed'],
+  ['working','🧪 Working interview'], ['testweek','🗓 Test week'], ['shortlist','⭐ Shortlist'], ['hold','⏸ On hold']
+];
+var APT_LEAN = [
+  ['strong','💚 Strong yes','#3a7d5c'], ['yes','👍 Leaning yes','#51897d'], ['maybe','🤔 Maybe','#d79068'], ['no','👎 Leaning no','#c0544a']
+];
+var APT_CRIT = [
+  {k:'skills', l:'Skills & portfolio',            w:20, h:'Quality of their photos / edits / makeup / social work for the role'},
+  {k:'client', l:'Client care attitude',          w:20, h:'Warm, patient, makes clients comfortable'},
+  {k:'comm',   l:'Communication',                 w:15, h:'Clear and polite; replies on time to emails and messages'},
+  {k:'reliab', l:'Reliability & availability',    w:15, h:'On time for the interview; schedule, distance and commitment fit'},
+  {k:'learn',  l:'Learning & coachability',       w:10, h:'Takes feedback well, asks good questions'},
+  {k:'team',   l:'Team & culture fit',            w:10, h:'Gets along with the team, shares the studio\'s values'},
+  {k:'work',   l:'Working interview / test week', w:10, h:'How they did on real sessions (leave blank until done)'}
+];
+var APT_KIND = { interview:'💬 Interview', working:'🧪 Working interview', test:'🗓 Test week day' };
+var APT_IVST = { scheduled:'Scheduled', done:'✓ Done', noshow:'✗ No-show', resched:'↻ Moved', cancelled:'Cancelled' };
+var aptFilter_ = 'all', aptCur_ = null;
+
+function aptGet_(a){
+  var t = {};
+  try{ t = a && a.appTrack ? (typeof a.appTrack === 'string' ? JSON.parse(a.appTrack) : a.appTrack) : {}; }catch(_){ t = {}; }
+  if(!t || typeof t !== 'object') t = {};
+  t.stage = t.stage || 'new'; t.iv = Array.isArray(t.iv) ? t.iv : []; t.sc = t.sc || {}; t.lean = t.lean || ''; t.notes = t.notes || '';
+  return t;
+}
+function aptScore_(t){
+  var sw = 0, s = 0, n = 0;
+  APT_CRIT.forEach(function(c){ var r = +((t.sc||{})[c.k]||0); if(r>=1 && r<=5){ sw += c.w; s += c.w*r; n++; } });
+  return n ? { pct: Math.round(s/sw/5*100), n: n } : { pct: null, n: 0 };
+}
+function aptStageLabel_(k){ var x = APT_STAGES.find(function(s){ return s[0]===k; }); return x ? x[1] : k; }
+function aptLean_(k){ return APT_LEAN.find(function(l){ return l[0]===k; }); }
+function aptShortDate_(d){ if(!d) return '—'; var x = new Date(d+'T00:00:00'); return isNaN(x) ? d : x.toLocaleDateString('en-US',{weekday:'short',month:'short',day:'numeric'}); }
+function aptNextIv_(t){
+  var today = todayPHT();
+  return t.iv.filter(function(v){ return v.status==='scheduled' && v.date >= today; })
+    .sort(function(x,y){ return (x.date+(x.time||'')).localeCompare(y.date+(y.time||'')); })[0] || null;
+}
+function aptScoreColor_(p){ return p==null ? 'var(--muted)' : p>=80 ? '#3a7d5c' : p>=65 ? '#51897d' : p>=50 ? '#d79068' : '#c0544a'; }
+
+function aptChips_(a){
+  var t = aptGet_(a), sc = aptScore_(t), nx = aptNextIv_(t), ln = aptLean_(t.lean);
+  var chip = function(txt, bg, fg){ return '<span style="display:inline-block;font-size:10px;font-weight:700;padding:3px 9px;border-radius:999px;background:'+bg+';color:'+fg+';">'+txt+'</span>'; };
+  var out = [chip(aptStageLabel_(t.stage), 'var(--light2)', 'var(--dark)')];
+  if(nx) out.push(chip('📅 '+esc(APT_KIND[nx.kind]||'Interview')+' · '+aptShortDate_(nx.date)+(nx.time?' '+aeTime_(nx.time):''), 'rgba(215,144,104,.16)', '#a8603b'));
+  if(sc.pct!=null) out.push(chip('📝 '+sc.pct+'/100'+(sc.n<APT_CRIT.length?' ('+sc.n+'/'+APT_CRIT.length+')':''), 'rgba(81,137,125,.12)', aptScoreColor_(sc.pct)));
+  if(ln) out.push(chip(ln[1], ln[2], '#fff'));
+  return '<div style="display:flex;gap:6px;flex-wrap:wrap;margin:-4px 0 12px;">'+out.join('')+'</div>';
+}
+
+function aptBoard_(applicants){
+  var today = todayPHT();
+  var counts = {}; applicants.forEach(function(a){ var s = aptGet_(a).stage; counts[s] = (counts[s]||0)+1; });
+  var chipBtn = function(k, label, n){
+    var on = aptFilter_===k;
+    return '<button class="btn btn-sm" onclick="aptSetFilter_(\''+k+'\')" style="'+(on?'background:var(--dark);color:var(--cream);border-color:var(--dark);':'')+'">'+label+' <b>'+n+'</b></button>';
+  };
+  var filters = '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px;">'+chipBtn('all','All',applicants.length)+
+    APT_STAGES.filter(function(s){ return counts[s[0]]; }).map(function(s){ return chipBtn(s[0], s[1], counts[s[0]]); }).join('')+'</div>';
+
+  // Interview schedule
+  var rows = [];
+  applicants.forEach(function(a){ aptGet_(a).iv.forEach(function(v, i){ rows.push({a:a, v:v, i:i}); }); });
+  var up = rows.filter(function(r){ return r.v.status==='scheduled' && r.v.date >= today; })
+    .sort(function(x,y){ return (x.v.date+(x.v.time||'')).localeCompare(y.v.date+(y.v.time||'')); });
+  var late = rows.filter(function(r){ return r.v.status==='scheduled' && r.v.date < today; })
+    .sort(function(x,y){ return x.v.date.localeCompare(y.v.date); });
+  var ivRow = function(r, past){
+    var isToday = r.v.date===today;
+    return '<div style="display:flex;align-items:center;gap:8px;padding:7px 0;border-bottom:1px dashed var(--light2);font-size:12px;cursor:pointer;" onclick="openApplicantTracker(\''+escAttr(r.a.id)+'\')">'+
+      '<div style="min-width:96px;font-weight:700;color:'+(isToday?'#a8603b':past?'var(--danger)':'var(--dark)')+';">'+(isToday?'Today':aptShortDate_(r.v.date))+(r.v.time?'<div style="font-weight:500;font-size:11px;color:var(--muted);">'+aeTime_(r.v.time)+'</div>':'')+'</div>'+
+      '<div style="flex:1;min-width:0;"><div style="font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">'+esc(r.a.name)+'</div><div style="font-size:10px;color:var(--muted);">'+esc(APT_KIND[r.v.kind]||'Interview')+(r.a.role?' · '+esc(r.a.role):'')+'</div></div>'+
+      (past ? '<div style="display:flex;gap:4px;" onclick="event.stopPropagation()">'+
+        '<button class="btn btn-sm btn-t" title="Mark done" onclick="aptQuickIv_(\''+escAttr(r.a.id)+'\','+r.i+',\'done\')">✓</button>'+
+        '<button class="btn btn-sm btn-d" title="Mark no-show" onclick="aptQuickIv_(\''+escAttr(r.a.id)+'\','+r.i+',\'noshow\')">✗</button></div>' : '')+
+    '</div>';
+  };
+  var sched = '<div style="font-size:13px;font-weight:700;color:var(--dark);margin-bottom:6px;">📅 Interview schedule</div>'+
+    (up.length ? up.map(function(r){ return ivRow(r,false); }).join('') : '<div style="font-size:11px;color:var(--muted);font-style:italic;padding:6px 0;">Nothing scheduled. Interviews you email or add in 📝 Track & score show up here.</div>')+
+    (late.length ? '<div style="font-size:11px;font-weight:700;color:var(--danger);margin-top:10px;">Past — did they come?</div>'+late.map(function(r){ return ivRow(r,true); }).join('') : '');
+
+  // Leaning towards (ranking)
+  var leanOrder = {strong:0, yes:1, maybe:2, '':3, no:4};
+  var ranked = applicants.map(function(a){ var t = aptGet_(a); return {a:a, t:t, s:aptScore_(t)}; })
+    .filter(function(x){ return x.t.lean || x.s.pct!=null; })
+    .sort(function(x,y){ return (leanOrder[x.t.lean]-leanOrder[y.t.lean]) || ((y.s.pct||0)-(x.s.pct||0)); });
+  var unscored = applicants.length - ranked.length;
+  var rank = '<div style="font-size:13px;font-weight:700;color:var(--dark);margin-bottom:6px;">🏆 Who you\'re leaning towards</div>'+
+    (ranked.length ? ranked.map(function(x, i){
+      var ln = aptLean_(x.t.lean), p = x.s.pct;
+      return '<div style="display:flex;align-items:center;gap:8px;padding:7px 0;border-bottom:1px dashed var(--light2);font-size:12px;cursor:pointer;" onclick="openApplicantTracker(\''+escAttr(x.a.id)+'\')">'+
+        '<div style="width:20px;font-weight:800;color:var(--muted);">'+(i+1)+'</div>'+
+        '<div style="flex:1;min-width:0;"><div style="font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">'+esc(x.a.name)+'</div>'+
+          '<div style="font-size:10px;color:var(--muted);">'+esc(x.a.role||'')+' · '+aptStageLabel_(x.t.stage)+'</div></div>'+
+        (ln ? '<span style="font-size:10px;font-weight:700;padding:2px 8px;border-radius:999px;background:'+ln[2]+';color:#fff;white-space:nowrap;">'+ln[1]+'</span>' : '')+
+        '<div style="width:74px;text-align:right;">'+(p!=null ? '<div style="font-weight:800;color:'+aptScoreColor_(p)+';">'+p+'</div><div style="height:4px;background:var(--light2);border-radius:2px;overflow:hidden;"><div style="height:4px;width:'+p+'%;background:'+aptScoreColor_(p)+';"></div></div>' : '<span style="font-size:10px;color:var(--muted);">not scored</span>')+'</div>'+
+      '</div>';
+    }).join('') : '<div style="font-size:11px;color:var(--muted);font-style:italic;padding:6px 0;">No one scored yet. Open 📝 Track & score on an applicant to rate them.</div>')+
+    (unscored && ranked.length ? '<div style="font-size:10px;color:var(--muted);margin-top:6px;">'+unscored+' not scored yet</div>' : '');
+
+  var box = 'background:var(--white);border:1px solid var(--border);border-radius:12px;padding:14px 16px;';
+  return filters + '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr));gap:12px;margin-bottom:14px;">'+
+    '<div style="'+box+'">'+sched+'</div><div style="'+box+'">'+rank+'</div></div>';
+}
+function aptSetFilter_(k){ aptFilter_ = k; renderApplicants(); }
+
+async function aptSave_(a, t, quiet){
+  t.upd = new Date().toISOString();
+  var raw = JSON.stringify(t);
+  var r = await gas('saveApplicantTrack', { adminPin: ADMIN_PIN_STORED, id: a.id, track: raw });
+  if(!r || !r.ok) throw new Error((r && r.error) || 'Could not save the tracker');
+  a.appTrack = raw;
+  if(!quiet) showToast('✓ Tracker saved for ' + a.name);
+  try{ renderApplicants(); }catch(_){}
+}
+async function aptQuickIv_(id, i, status){
+  var a = (ADMIN_DATA.staff||[]).find(function(s){ return s.id===id; }); if(!a) return;
+  var t = aptGet_(a); if(!t.iv[i]) return;
+  t.iv[i].status = status;
+  if(status==='done' && t.iv[i].kind==='interview' && (t.stage==='interview' || t.stage==='new' || t.stage==='info')) t.stage = 'interviewed';
+  try{ await aptSave_(a, t, true); showToast(status==='done' ? '✓ Marked done' : 'Marked as no-show'); }catch(e){ showToast('❌ '+e.message); }
+}
+// Called after an applicant email is sent, so interviews you email land in the schedule automatically.
+async function aptAfterEmail_(id, tpl){
+  var a = (ADMIN_DATA.staff||[]).find(function(s){ return s.id===id; }); if(!a) return;
+  var t = aptGet_(a), changed = false;
+  if(tpl==='interview' || tpl==='workinterview'){
+    var kind = tpl==='interview' ? 'interview' : 'working';
+    var date = aeV_(tpl==='interview' ? 'ae-int-date' : 'ae-wi-date'), time = aeV_(tpl==='interview' ? 'ae-int-time' : 'ae-wi-time');
+    if(date){
+      t.iv.forEach(function(v){ if(v.kind===kind && v.status==='scheduled' && v.date!==date) v.status = 'resched'; });
+      if(!t.iv.some(function(v){ return v.kind===kind && v.date===date && v.status==='scheduled'; })) t.iv.push({ date:date, time:time, kind:kind, status:'scheduled', note:'' });
+      t.stage = kind==='interview' ? 'interview' : 'working'; changed = true;
+    }
+  } else if((tpl==='followup' || tpl==='missinginfo') && t.stage==='new'){ t.stage = 'info'; changed = true; }
+  if(changed){ try{ await aptSave_(a, t, true); }catch(e){ showToast('Email sent, but the tracker was not updated: '+e.message); } }
+}
+
+// ── Tracker modal ──
+function openApplicantTracker(id){
+  var a = (ADMIN_DATA.staff||[]).find(function(s){ return s.id===id && s.status==='pending'; });
+  if(!a){ showToast('Applicant not found'); return; }
+  aptCur_ = { a:a, t: JSON.parse(JSON.stringify(aptGet_(a))) };
+  document.getElementById('apt-name').textContent = a.name;
+  document.getElementById('apt-role').textContent = a.role || '';
+  document.getElementById('apt-stage').innerHTML = APT_STAGES.map(function(s){ return '<option value="'+s[0]+'">'+s[1]+'</option>'; }).join('');
+  document.getElementById('apt-stage').value = aptCur_.t.stage;
+  document.getElementById('apt-notes').value = aptCur_.t.notes || '';
+  aptDrawModal_();
+  document.getElementById('apt-modal-bg').classList.add('open');
+}
+function closeApplicantTracker(){ document.getElementById('apt-modal-bg').classList.remove('open'); aptCur_ = null; }
+function aptDrawModal_(){
+  var t = aptCur_.t;
+  // interviews
+  document.getElementById('apt-iv').innerHTML = t.iv.length ? t.iv.map(function(v, i){
+    return '<div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;padding:8px;border:1px solid var(--border);border-radius:9px;margin-bottom:6px;">'+
+      '<input class="fi" type="date" value="'+esc(v.date||'')+'" onchange="aptCur_.t.iv['+i+'].date=this.value">'+
+      '<input class="fi" type="time" value="'+esc(v.time||'')+'" onchange="aptCur_.t.iv['+i+'].time=this.value">'+
+      '<select class="fi" onchange="aptCur_.t.iv['+i+'].kind=this.value">'+Object.keys(APT_KIND).map(function(k){ return '<option value="'+k+'"'+(v.kind===k?' selected':'')+'>'+APT_KIND[k]+'</option>'; }).join('')+'</select>'+
+      '<select class="fi" onchange="aptCur_.t.iv['+i+'].status=this.value">'+Object.keys(APT_IVST).map(function(k){ return '<option value="'+k+'"'+(v.status===k?' selected':'')+'>'+APT_IVST[k]+'</option>'; }).join('')+'</select>'+
+      '<input class="fi" style="grid-column:1/-1;" placeholder="Note (optional)" maxlength="200" value="'+esc(v.note||'')+'" oninput="aptCur_.t.iv['+i+'].note=this.value">'+
+      '<button class="btn btn-sm btn-d" style="grid-column:1/-1;justify-self:end;" onclick="aptCur_.t.iv.splice('+i+',1);aptDrawModal_()">Remove</button>'+
+    '</div>';
+  }).join('') : '<div style="font-size:11px;color:var(--muted);font-style:italic;margin-bottom:6px;">No interviews yet.</div>';
+  // scoring
+  document.getElementById('apt-crit').innerHTML = APT_CRIT.map(function(c){
+    var r = +(t.sc[c.k]||0);
+    return '<div style="padding:8px 0;border-bottom:1px dashed var(--light2);">'+
+      '<div style="display:flex;justify-content:space-between;gap:8px;align-items:baseline;"><div style="font-size:12px;font-weight:700;">'+c.l+' <span style="font-weight:400;color:var(--muted);font-size:10px;">'+c.w+'%</span></div>'+
+      '<div style="display:flex;gap:3px;">'+[1,2,3,4,5].map(function(n){
+        var on = r===n;
+        return '<button type="button" onclick="aptRate_(\''+c.k+'\','+n+')" style="width:30px;height:30px;border-radius:7px;border:1.5px solid '+(on?'var(--teal)':'var(--border)')+';background:'+(on?'var(--teal)':'var(--white)')+';color:'+(on?'#fff':'var(--slate)')+';font-weight:700;cursor:pointer;font-family:inherit;">'+n+'</button>';
+      }).join('')+'</div></div>'+
+      '<div style="font-size:10px;color:var(--muted);margin-top:3px;">'+esc(c.h)+'</div></div>';
+  }).join('');
+  var sc = aptScore_(t);
+  document.getElementById('apt-total').innerHTML = sc.pct==null ? '<span style="color:var(--muted);">Not scored yet</span>' :
+    '<span style="font-size:22px;font-weight:800;color:'+aptScoreColor_(sc.pct)+';">'+sc.pct+'</span><span style="color:var(--muted);">/100</span>'+
+    '<span style="font-size:10px;color:var(--muted);margin-left:8px;">'+sc.n+' of '+APT_CRIT.length+' rated</span>';
+  // lean
+  document.getElementById('apt-lean').innerHTML = APT_LEAN.map(function(l){
+    var on = t.lean===l[0];
+    return '<button type="button" class="btn btn-sm" onclick="aptCur_.t.lean=(aptCur_.t.lean===\''+l[0]+'\'?\'\':\''+l[0]+'\');aptDrawModal_()" style="'+(on?'background:'+l[2]+';color:#fff;border-color:'+l[2]+';':'')+'">'+l[1]+'</button>';
+  }).join('');
+}
+function aptRate_(k, n){ aptCur_.t.sc[k] = (+aptCur_.t.sc[k]===n) ? 0 : n; if(!aptCur_.t.sc[k]) delete aptCur_.t.sc[k]; aptDrawModal_(); }
+function aptAddIv_(){ aptCur_.t.iv.push({ date: todayPHT(), time:'10:00', kind:'interview', status:'scheduled', note:'' }); aptDrawModal_(); }
+async function saveApplicantTracker(){
+  if(!aptCur_) return;
+  var t = aptCur_.t;
+  t.stage = document.getElementById('apt-stage').value;
+  t.notes = String(document.getElementById('apt-notes').value||'').slice(0, 3000);
+  t.iv = t.iv.filter(function(v){ return v.date; });
+  var btn = document.getElementById('apt-save'); btn.disabled = true; btn.textContent = 'Saving…';
+  try{ await aptSave_(aptCur_.a, t); closeApplicantTracker(); }
+  catch(e){ showToast('❌ '+e.message); }
+  finally{ btn.disabled = false; btn.textContent = '💾 Save'; }
 }
 
 // ── Applicant Detail Modal (single applicant, full view) ──
@@ -3659,6 +3895,7 @@ async function sendApplicantEmail(){
     showToast('📧 Email sent to '+email);
     aeLogEmail_(id, subject, logNote);
     try{ renderApplicants(); }catch(_){}
+    aptAfterEmail_(id, tplUsed);
     closeApplicantEmailModal();
   }catch(e){
     showToast('❌ '+e.message);
