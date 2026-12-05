@@ -2409,11 +2409,33 @@ function closeModal(){
 // ════════════════════════════════════════════════════════════
 //  PAYOUT RECORDING — track when staff receive their pay
 // ════════════════════════════════════════════════════════════
-function openPayoutModal(employeeName, amount, from, to){
+// opts.incYm set → opened from an Incentives card: offers "Include in next scheduled payout".
+// Without it (payroll / DTR), incentives scheduled for this person's payroll are offered as add-ons.
+var PO_CTX = null;
+function openPayoutModal(employeeName, amount, from, to, opts){
   var today = todayPHT ? todayPHT() : new Date().toISOString().slice(0,10);
-  document.getElementById('generic-modal-title').textContent = '💰 Record Payout';
+  opts = opts || {};
+  var isInc = !!opts.incYm, next = isInc ? incNextPayroll_() : null;
+  var sched = isInc ? [] : incScheduledFor_(employeeName);
+  var payDate = isInc ? '' : ppPayDateFor_(to);
+  PO_CTX = { base: amount, inc: isInc ? opts.incYm : '', sched: sched };
+  document.getElementById('generic-modal-title').textContent = isInc ? '💰 Record Incentive Payout' : '💰 Record Payout';
+  var incChoice = isInc ?
+    '<div class="fg" style="margin-bottom:12px;"><label class="fl">How will this be paid?</label>'+
+      '<label style="display:flex;gap:8px;align-items:flex-start;font-size:12px;padding:8px 10px;border:1.5px solid var(--border);border-radius:10px;margin-bottom:6px;cursor:pointer;"><input type="radio" name="po-when" value="now" checked onchange="_poWhen()"> <span><strong>Pay now</strong><div style="font-size:10.5px;color:var(--muted);">Record a separate incentive payout</div></span></label>'+
+      '<label style="display:flex;gap:8px;align-items:flex-start;font-size:12px;padding:8px 10px;border:1.5px solid var(--border);border-radius:10px;cursor:pointer;"><input type="radio" name="po-when" value="next" onchange="_poWhen()"> <span><strong>Include in next scheduled payout</strong> · '+esc(incDateLbl_(next.payDate))+'<div style="font-size:10.5px;color:var(--muted);">Added to their '+esc(next.label)+' payroll. When you record that payroll payout, this amount is added to it.</div></span></label>'+
+    '</div>' : '';
+  var schedHtml = sched.length ?
+    '<div class="fg" style="margin-bottom:10px;background:rgba(81,137,125,.08);border:1.5px solid var(--teal,#51897d);border-radius:10px;padding:10px 12px;"><label class="fl" style="margin-bottom:6px;">🎁 Incentives scheduled for this payout</label>'+
+      sched.map(function(x, k){
+        var on = !payDate || x.payDate <= payDate;
+        return '<label style="display:flex;gap:8px;align-items:center;font-size:12px;cursor:pointer;margin-top:4px;"><input type="checkbox" class="po-inc" data-k="'+k+'"'+(on?' checked':'')+' onchange="_poSumInc()"> '+esc(incMonthName_(x.ym))+' incentives <strong>'+incPeso(x.amt)+'</strong> <span style="font-size:10px;color:var(--muted);">(for '+esc(incDateLbl_(x.payDate))+')</span></label>';
+      }).join('')+
+    '</div>' : '';
   openModal(
-    '<div style="font-size:11px;color:var(--muted);margin-bottom:14px;">Log this payment for <strong>'+esc(employeeName)+'</strong> · Period '+esc(from)+' to '+esc(to)+'</div>'+
+    '<div style="font-size:11px;color:var(--muted);margin-bottom:14px;">Log this payment for <strong>'+esc(employeeName)+'</strong> · '+(isInc ? esc(incMonthName_(opts.incYm))+' '+esc(opts.incYm.slice(0,4))+' incentives' : 'Period '+esc(from)+' to '+esc(to))+'</div>'+
+    incChoice+schedHtml+
+    '<div id="po-now-fields">'+
     '<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:10px;">'+
       '<div class="fg" style="margin:0;"><label class="fl">Payout Date *</label><input class="fi" type="date" id="po-date" value="'+today+'"></div>'+
       '<div class="fg" style="margin:0;"><label class="fl">Amount (₱) *</label><input class="fi" type="number" id="po-amount" step="0.01" value="'+amount.toFixed(2)+'"></div>'+
@@ -2431,11 +2453,33 @@ function openPayoutModal(employeeName, amount, from, to){
     '</div>'+
     '<div class="fg" id="po-ref-wrap" style="margin-bottom:10px;display:none;"><label class="fl">Reference Number</label><input class="fi" id="po-ref" placeholder="Transaction ID / Check #"></div>'+
     '<div class="fg" style="margin-bottom:14px;"><label class="fl">Notes (optional)</label><input class="fi" id="po-notes" placeholder="e.g. Includes ₱200 incentive bonus"></div>'+
+    '</div>'+
     '<div style="display:flex;gap:8px;justify-content:flex-end;">'+
       '<button class="btn btn-outline" onclick="closeModal()">Cancel</button>'+
       '<button class="btn btn-t" onclick="savePayoutFromModal()" id="po-save-btn" style="background:linear-gradient(135deg,#3d8c6e,#2f6d55);color:#fff;">💾 Record Payout</button>'+
     '</div>'
   );
+  if(isInc){ document.getElementById('po-notes').value = incMonthName_(opts.incYm)+' '+opts.incYm.slice(0,4)+' incentives'; PO_CTX.next = next; }
+  if(sched.length) _poSumInc();
+}
+function _poWhen(){
+  var nx = (document.querySelector('input[name="po-when"]:checked')||{}).value === 'next';
+  document.getElementById('po-now-fields').style.display = nx ? 'none' : '';
+  document.getElementById('po-save-btn').textContent = nx ? '📅 Add to '+incDateLbl_(PO_CTX.next.payDate)+' payout' : '💾 Record Payout';
+}
+// Payroll payout: add the ticked scheduled incentives to the amount and the note
+function _poSumInc(){
+  if(!PO_CTX) return;
+  var add = 0, parts = [];
+  document.querySelectorAll('.po-inc').forEach(function(cb){
+    var x = PO_CTX.sched[+cb.getAttribute('data-k')];
+    if(cb.checked){ add += x.amt; parts.push(incPeso(x.amt)+' '+incMonthName_(x.ym)+' incentives'); }
+  });
+  document.getElementById('po-amount').value = (Math.round((PO_CTX.base + add)*100)/100).toFixed(2);
+  var n = document.getElementById('po-notes'), auto = PO_CTX.autoNote || '';
+  var cur = n.value.trim(), newAuto = parts.length ? 'Includes '+parts.join(' + ') : '';
+  if(!cur || cur === auto) n.value = newAuto;
+  PO_CTX.autoNote = newAuto;
 }
 
 function _poToggleRef(){
@@ -2446,6 +2490,15 @@ function _poToggleRef(){
 // Renamed from savePayout to avoid conflict with GAS action name
 async function savePayoutFromModal(){
   var employee = document.getElementById('po-emp').value;
+  var whenEl = document.querySelector('input[name="po-when"]:checked');
+  if(PO_CTX && PO_CTX.inc && whenEl && whenEl.value === 'next'){
+    var nx = PO_CTX.next, amt = PO_CTX.base;
+    incSetPayout_(PO_CTX.inc, employee, { mode: 'next', amt: amt, payDate: nx.payDate, from: nx.from, to: nx.to, at: todayPHT() });
+    closeModal();
+    showToast('📅 '+incPeso(amt)+' added to '+employee+'\'s '+incDateLbl_(nx.payDate)+' payout');
+    if(INC_DATA && INC_DATA.ym === PO_CTX.inc){ INC_DATA.inputs = incInputs_(PO_CTX.inc); incRender(); incPublishOne_(employee); }
+    return;
+  }
   var period   = document.getElementById('po-period').value;
   var date     = document.getElementById('po-date').value;
   var amount   = parseFloat(document.getElementById('po-amount').value) || 0;
@@ -2472,8 +2525,18 @@ async function savePayoutFromModal(){
       recordedBy: 'Admin'
     });
     if(!r.ok) throw new Error(r.error || 'Save failed');
+    var ctx = PO_CTX;
+    if(ctx && ctx.inc) incSetPayout_(ctx.inc, employee, { mode: 'paid', amt: ctx.base, paidOn: date, via: 'separate', at: todayPHT() });
+    if(ctx && ctx.sched && ctx.sched.length){
+      document.querySelectorAll('.po-inc').forEach(function(cb){
+        if(!cb.checked) return;
+        var x = ctx.sched[+cb.getAttribute('data-k')];
+        incSetPayout_(x.ym, employee, { mode: 'paid', amt: x.amt, payDate: x.payDate, paidOn: date, via: 'payroll '+period, at: todayPHT() });
+      });
+    }
     closeModal();
     showToast('✅ Payout recorded: ₱'+amount.toLocaleString('en-PH')+' via '+method);
+    if(INC_DATA && ctx && (ctx.inc === INC_DATA.ym || (ctx.sched||[]).some(function(x){ return x.ym === INC_DATA.ym; }))){ INC_DATA.inputs = incInputs_(INC_DATA.ym); incRender(); }
   }catch(e){
     showToast('❌ '+e.message);
     btn.disabled = false; btn.textContent = '💾 Record Payout';
@@ -5510,6 +5573,54 @@ function incMonthRange_(ym){
 }
 // Only real employees (Active or On Leave) are in Incentives. Applicants (status 'pending') and inactive staff
 // never appear, never get POS sales matched to them, and never share the fund.
+// ── Incentive payout status, saved with that month's inputs on this device ──
+//   payout[name] = { mode: 'next', amt, payDate, from, to }  → to be added to that payroll payout
+//                  { mode: 'paid', amt, paidOn, via }         → paid (separately or with payroll)
+function incSetPayout_(ym, name, rec){
+  var inp = incInputs_(ym); inp.payout = inp.payout || {};
+  if(rec) inp.payout[name] = rec; else delete inp.payout[name];
+  try{ localStorage.setItem('tc_inc_'+ym, JSON.stringify(inp)); }catch(e){}
+}
+function incDateLbl_(iso){ return iso ? new Date(iso+'T00:00:00').toLocaleDateString('en-US',{month:'short',day:'numeric'}) : ''; }
+// Pay date of the payroll period that ends on `to` (14th → 15th, else the 30th or month end)
+function ppPayDateFor_(to){
+  if(!to) return '';
+  var y = +to.slice(0,4), m = +to.slice(5,7), d = +to.slice(8,10);
+  return d <= 14 ? ppDateStr(y, m, 15) : ppDateStr(y, m, Math.min(ppLastDayOfMonth(y, m), 30));
+}
+// The next scheduled payroll pay date, today or later
+function incNextPayroll_(){
+  var t = todayPHT(), y = +t.slice(0,4), m = +t.slice(5,7);
+  for(var k=0; k<3; k++){
+    var d = new Date(y, m-1+k, 1), yy = d.getFullYear(), mm = d.getMonth()+1;
+    for(var h=1; h<=2; h++){ var p = getPayPeriod(yy, mm, h); if(p.payDate >= t) return p; }
+  }
+}
+// Incentives scheduled for this person's next payroll and not yet paid (any month)
+function incScheduledFor_(name){
+  var out = [];
+  try{
+    for(var k=0; k<localStorage.length; k++){
+      var key = localStorage.key(k);
+      if(!/^tc_inc_\d{4}-\d{2}$/.test(key)) continue;
+      var inp = JSON.parse(localStorage.getItem(key)||'{}'), r = (inp.payout||{})[name];
+      if(r && r.mode === 'next') out.push({ ym: key.slice(7), amt: +r.amt||0, payDate: r.payDate||'' });
+    }
+  }catch(e){}
+  return out.sort(function(a,b){ return a.ym.localeCompare(b.ym); });
+}
+function incUndoSchedule(name){
+  if(!INC_DATA || !confirm('Take '+name+'\'s '+incMonthName_(INC_DATA.ym)+' incentives off the next payroll?')) return;
+  incSetPayout_(INC_DATA.ym, name, null);
+  INC_DATA.inputs = incInputs_(INC_DATA.ym); incRender(); incPublishOne_(name);
+}
+// Staff see when it is paid: the scheduled payroll date, or the usual 5th
+function incPayDateFor_(ym, name){
+  var r = ((incInputs_(ym).payout)||{})[name];
+  if(r && r.payDate) return r.payDate;
+  var y = +ym.slice(0,4), m = +ym.slice(5,7) + 1; if(m > 12){ m = 1; y++; }
+  return ppDateStr(y, m, INC_PAYDAY);
+}
 function incStaff_(){ return ((ADMIN_DATA && ADMIN_DATA.staff)||[]).filter(function(s){ var st = String(s.status||'active').toLowerCase(); return st === 'active' || st === 'on-leave'; }); }
 // POS staff names are short ("Justine"); TimeCommand has full names. Match on the first name.
 function incMatchStaff_(posName){
@@ -5644,7 +5755,7 @@ function incReportFor_(name){
   return { m: incMonthName_(d.ym)+' '+d.ym.slice(0,4), pr: running ? d.range.to : '',
     i: items.map(function(i){ return [i.label, String(i.detail||'').slice(0,90), Math.round(i.amt*100)/100, i.addon ? 1 : 0]; }),
     e: Math.round(earned*100)/100, p: paid,
-    pd: incMonthName_(y+'-'+String(m).padStart(2,'0'))+' 5, '+y,
+    pd: (function(){ var pd = incPayDateFor_(d.ym, name); return new Date(pd+'T00:00:00').toLocaleDateString('en-US',{month:'long',day:'numeric',year:'numeric'}); })(),
     n: factor >= 1 ? '' : factor > 0 ? 'The studio didn\'t fully reach its profit goal, so the other incentives are paid at '+Math.round(factor*100)+'%. Add-on commission is paid in full.'
                    : 'The studio didn\'t reach its profit goal this month, so only add-on commission is paid.' };
 }
@@ -5693,7 +5804,7 @@ async function incPublish(){
   for(var k=0; k<d.staff.length; k++){
     var s = d.staff[k], items = c.people[s.name].items;
     var earned = items.reduce(function(a,i){ return a+i.amt; },0);
-    var body = { m: ym, st: factor >= 1 ? 'on' : 'not', e: Math.round(earned*100)/100, p: incPaid_(items, factor),
+    var body = { m: ym, st: factor >= 1 ? 'on' : 'not', e: Math.round(earned*100)/100, p: incPaid_(items, factor), pd: incPayDateFor_(ym, s.name),
       pr: d.range.to < d.range.monthEnd ? d.range.to : '',   // month still running: progress so far, as of this date
       i: items.map(function(i){ return [i.label, i.detail, Math.round(i.amt*100)/100]; }) };
     try{
@@ -5707,6 +5818,22 @@ async function incPublish(){
     incReminder(); incRender();
   }
   showToast((fail ? '⚠ ' : '✅ ') + incMonthName_(ym) + (d.range.to < d.range.monthEnd ? ' progress' : ' incentives') + ' shown to ' + ok + ' staff' + (fail ? ', ' + fail + ' failed' : ''));
+}
+
+// After a payout is scheduled or undone: refresh only this person's published note, if the month was already shown to staff
+async function incPublishOne_(name){
+  if(!INC_DATA || !INC_DATA.inputs.done) return;
+  var d = INC_DATA, c = incCompute_(), factor = incGate_(c), ym = d.ym, tag = INC_NOTE_TAG + ym + ']] ', p = c.people[name];
+  if(!p) return;
+  try{
+    var old = await gas('getEvalNotes', { adminPin: ADMIN_PIN_STORED, employee: name, status: '' });
+    var stale = ((old && old.notes) || []).filter(function(n){ return String(n.note||'').indexOf(tag) === 0 && String(n.employee||'').trim().toLowerCase() === String(name).trim().toLowerCase(); });
+    for(var j=0; j<stale.length; j++){ try{ await gas('deleteEvalNote', { adminPin: ADMIN_PIN_STORED, id: stale[j].id }); }catch(e){} }
+    var items = p.items, earned = items.reduce(function(a,i){ return a+i.amt; },0);
+    var body = { m: ym, st: factor >= 1 ? 'on' : 'not', e: Math.round(earned*100)/100, p: incPaid_(items, factor), pd: incPayDateFor_(ym, name), pr: '',
+      i: items.map(function(i){ return [i.label, i.detail, Math.round(i.amt*100)/100]; }) };
+    await gas('saveEvalNote', { adminPin: ADMIN_PIN_STORED, employee: name, note: tag + JSON.stringify(body), createdBy: 'Incentives' });
+  }catch(e){ showToast('⚠ Could not update what '+name+' sees: '+e.message); }
 }
 
 async function loadMyIncentives(){
@@ -5733,12 +5860,13 @@ async function loadMyIncentives(){
     var payday = function(ym){ var y = +ym.slice(0,4), m = +ym.slice(5,7) + 1; if(m > 12){ m = 1; y++; } return incMonthName_(y+'-'+String(m).padStart(2,'0')) + ' 5'; };
     box.innerHTML = months.map(function(ym, idx){
       var b = byMonth[ym].b, on = b.st === 'on', prog = !!b.pr;
+      var pdLbl = b.pd ? new Date(b.pd+'T00:00:00').toLocaleDateString('en-US',{month:'long',day:'numeric'}) : payday(ym);
       var asOf = prog ? new Date(b.pr+'T00:00:00').toLocaleDateString('en-US',{month:'long',day:'numeric'}) : '';
       var card =
         '<div style="background:var(--white);border:1px solid var(--border);border-radius:12px;padding:16px;margin-bottom:14px;">'+
           '<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;flex-wrap:wrap;margin-bottom:10px;">'+
             '<div><div style="font-size:15px;font-weight:800;color:var(--slate);">'+esc(incMonthName_(ym))+' '+esc(ym.slice(0,4))+'</div>'+
-            '<div style="font-size:10px;color:var(--muted);">'+(prog ? 'Progress so far, as of '+esc(asOf)+' · ' : '')+'Payday '+esc(payday(ym))+'</div></div>'+
+            '<div style="font-size:10px;color:var(--muted);">'+(prog ? 'Progress so far, as of '+esc(asOf)+' · ' : '')+'Payday '+esc(pdLbl)+'</div></div>'+
             '<span style="padding:4px 10px;border-radius:10px;font-weight:700;font-size:11px;background:'+(on?'rgba(61,140,110,.12)':'rgba(215,144,104,.14)')+';color:'+(on?'var(--success)':'var(--gold)')+';">Studio profit goal: '+(on?'✓ On track':'Not yet')+'</span>'+
           '</div>'+
           b.i.map(function(it){
@@ -6111,7 +6239,12 @@ function incRender(){
           '<span>'+(i.amt?'✓ ':'· ')+esc(i.label)+'<div style="font-size:9.5px;color:var(--muted);">'+esc(i.detail)+'</div></span>'+
           '<strong style="white-space:nowrap;">'+(i.amt?incPeso(i.amt):'—')+'</strong></div>';
       }).join('')+
-      (paid > 0 && d.range.to >= d.range.monthEnd ? '<button class="btn btn-sm" style="margin-top:10px;background:linear-gradient(135deg,#3d8c6e,#2f6d55);color:#fff;font-weight:700;border:none;" onclick="openPayoutModal(\''+safe+'\','+paid+',\''+d.range.from+'\',\''+d.range.monthEnd+'\')">💰 Record Incentive Payout</button>' : '')+
+      (paid > 0 && d.range.to >= d.range.monthEnd ? (function(){
+        var po = ((d.inputs.payout)||{})[s.name];
+        if(po && po.mode === 'next') return '<div style="margin-top:10px;font-size:11.5px;background:rgba(81,137,125,.1);border-radius:8px;padding:8px 10px;color:var(--slate);">📅 <strong>'+incPeso(po.amt)+'</strong> included in the '+esc(incDateLbl_(po.payDate))+' payout. It is added when you record their payroll payout. <a href="#" onclick="incUndoSchedule(\''+safe+'\');return false;" style="color:var(--danger);">Undo</a></div>';
+        if(po && po.mode === 'paid') return '<div style="margin-top:10px;font-size:11.5px;color:var(--success);">✓ '+incPeso(po.amt)+' paid '+esc(incDateLbl_(po.paidOn))+(String(po.via||'').indexOf('payroll')===0?' with payroll':'')+'</div>';
+        return '<button class="btn btn-sm" style="margin-top:10px;background:linear-gradient(135deg,#3d8c6e,#2f6d55);color:#fff;font-weight:700;border:none;" onclick="openPayoutModal(\''+safe+'\','+paid+',\''+d.range.from+'\',\''+d.range.monthEnd+'\',{incYm:\''+d.ym+'\'})">💰 Record Incentive Payout</button>';
+      })() : '')+
     '</div>';
   });
   html += '</div>';
