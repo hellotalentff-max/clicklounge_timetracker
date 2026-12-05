@@ -5508,7 +5508,9 @@ function incMonthRange_(ym){
   var from = ym+'-01', to = ym+'-'+String(last).padStart(2,'0');
   return { from: from, to: perfCapTo_(to), monthEnd: to };
 }
-function incStaff_(){ return ((ADMIN_DATA && ADMIN_DATA.staff)||[]).filter(function(s){ return s.status !== 'inactive'; }); }
+// Only real employees (Active or On Leave) are in Incentives. Applicants (status 'pending') and inactive staff
+// never appear, never get POS sales matched to them, and never share the fund.
+function incStaff_(){ return ((ADMIN_DATA && ADMIN_DATA.staff)||[]).filter(function(s){ var st = String(s.status||'active').toLowerCase(); return st === 'active' || st === 'on-leave'; }); }
 // POS staff names are short ("Justine"); TimeCommand has full names. Match on the first name.
 function incMatchStaff_(posName){
   var first = String(posName||'').trim().toLowerCase().split(/\s+/)[0];
