@@ -1077,7 +1077,8 @@ button:disabled{opacity:.5;cursor:default;}
           <option value="interview">🗓 Interview Invitation</option>
           <option value="decline">✗ Decline — Position Unavailable</option>
           <option value="followup">📎 Missing info / can't open link</option>
-          <option value="workinterview">🧪 Working interview + test week</option>
+          <option value="workinterview">🧪 Working interview (1 day)</option>
+          <option value="testweek">🗓 5-day test week + schedule</option>
           <option value="missinginfo">📋 Missing Information Needed</option>
         </select>
       </div>
@@ -1121,6 +1122,17 @@ button:disabled{opacity:.5;cursor:default;}
         <div class="fg"><label class="fl">Pay per day (blank = not mentioned)</label><input class="fi" id="ae-wi-pay" value="₱350"></div>
         <div class="fg"><label class="fl">What to bring (optional)</label><input class="fi" id="ae-wi-bring" placeholder="e.g. Valid ID, black top, your own laptop if you edit"></div>
         <div class="fg"><label class="fl">Extra note (optional)</label><textarea class="fi" id="ae-wi-notes" rows="2" placeholder="Shown in a box near the end of the email"></textarea></div>
+      </div>
+
+      <div id="ae-fields-testweek" style="display:none;">
+        <div class="aform-grid">
+          <div class="fg"><label class="fl">First day (fills 5 days in a row)</label><input class="fi" type="date" id="ae-tw-first" onchange="aeTwFill_()"></div>
+          <div class="fg"><label class="fl">Confirm by (optional)</label><input class="fi" type="date" id="ae-tw-by"></div>
+        </div>
+        <div class="fg"><label class="fl">Schedule: change any day or time</label><div id="ae-tw-rows"></div></div>
+        <div class="fg"><label class="fl">Pay per day (blank = not mentioned)</label><input class="fi" id="ae-tw-pay" value="₱350"></div>
+        <div class="fg"><label class="fl">What to bring (optional)</label><input class="fi" id="ae-tw-bring" placeholder="e.g. Valid ID, black top, your own laptop if you edit"></div>
+        <div class="fg"><label class="fl">Extra note (optional)</label><textarea class="fi" id="ae-tw-notes" rows="2" placeholder="Shown near the end of the email"></textarea></div>
       </div>
 
       <div id="ae-fields-missinginfo" style="display:none;">
@@ -3512,6 +3524,14 @@ async function aptAfterEmail_(id, tpl){
       if(!t.iv.some(function(v){ return v.kind===kind && v.date===date && v.status==='scheduled'; })) t.iv.push({ date:date, time:time, kind:kind, status:'scheduled', note:'' });
       t.stage = kind==='interview' ? 'interview' : 'working'; changed = true;
     }
+  } else if(tpl==='testweek'){
+    var tw = aeTwDays_();
+    t.iv.forEach(function(v){ if(v.kind==='test' && v.status==='scheduled' && !tw.some(function(d){ return d.date===v.date; })) v.status = 'resched'; });
+    tw.forEach(function(d, k){
+      var ex = t.iv.find(function(v){ return v.kind==='test' && v.date===d.date && v.status==='scheduled'; });
+      if(ex) ex.time = d.start; else t.iv.push({ date:d.date, time:d.start, kind:'test', status:'scheduled', note:'Day '+(k+1) });
+    });
+    if(tw.length){ t.stage = 'testweek'; changed = true; }
   } else if((tpl==='followup' || tpl==='missinginfo') && t.stage==='new'){ t.stage = 'info'; changed = true; }
   if(changed){ try{ await aptSave_(a, t, true); }catch(e){ showToast('Email sent, but the tracker was not updated: '+e.message); } }
 }
@@ -3816,6 +3836,9 @@ function openApplicantEmailModal(applicantId, tpl){
   document.getElementById('ae-wi-hours').value = '6';
   document.getElementById('ae-wi-pay').value = '₱350';
   ['ae-wi-bring','ae-wi-notes'].forEach(function(i){ document.getElementById(i).value = ''; });
+  document.getElementById('ae-tw-pay').value = '₱350';
+  ['ae-tw-first','ae-tw-by','ae-tw-bring','ae-tw-notes'].forEach(function(i){ document.getElementById(i).value = ''; });
+  aeTwReset_();
   document.getElementById('ae-int-date').value = today;
   document.getElementById('ae-int-time').value = '10:00';
   document.getElementById('ae-int-notes').value = '';
@@ -3828,11 +3851,11 @@ function openApplicantEmailModal(applicantId, tpl){
 }
 
 document.addEventListener('input', function(e){
-  var t = e.target; if(!t || !t.id || !/^ae-(int|fu|wi|missing|mb)/.test(t.id)) return;
+  var t = e.target; if(!t || !t.id || !/^ae-(int|fu|wi|tw|missing|mb)/.test(t.id)) return;
   aeFillDraft_(false);
 });
 document.addEventListener('change', function(e){
-  var t = e.target; if(!t || !t.id || !/^ae-(int|fu|wi|missing|mb)/.test(t.id)) return;
+  var t = e.target; if(!t || !t.id || !/^ae-(int|fu|wi|tw|missing|mb)/.test(t.id)) return;
   aeFillDraft_(false);
 });
 function closeApplicantEmailModal(){
@@ -3846,13 +3869,15 @@ function onApplicantEmailTemplateChange(){
   document.getElementById('ae-fields-missinginfo').style.display = (t==='missinginfo') ? '' : 'none';
   document.getElementById('ae-fields-followup').style.display = (t==='followup') ? '' : 'none';
   document.getElementById('ae-fields-workinterview').style.display = (t==='workinterview') ? '' : 'none';
+  document.getElementById('ae-fields-testweek').style.display = (t==='testweek') ? '' : 'none';
   var previews = {
+    testweek:    'Invites the applicant to the 5-day paid test week with their day-by-day schedule. All 5 days are added to your interview schedule when you send it.',
     meetbook:    'Invites the applicant to an online interview on Google Meet and gives them a button to pick their own time in your booking calendar. Google sends them the Meet link after they book.',
     interview:   'Invites the applicant to an interview at the date/time you set below.',
     decline:     'Lets the applicant know the position is no longer available — a polite, generic decline.',
     missinginfo: 'Asks the applicant to send the specific missing information you list below.',
     followup:    'Tells the applicant we could not open their resume/portfolio link, shows how to share it as "Anyone with the link" (or attach the file), and lists anything else missing.',
-    workinterview: 'Invites the applicant to a one-day working interview in the studio, then explains the test week that follows if it goes well (what we look at, pay if you set it). Asks them to reply to confirm.'
+    workinterview: 'Invites the applicant to a one-day working interview and mentions that a test week may follow. Send the test week details later with the 5-day test week email.'
   };
   document.getElementById('ae-preview').textContent = previews[t] || '';
   aeFillDraft_(true);
@@ -3916,6 +3941,20 @@ function aeBuildDraft_(){
       (miss ? '**Please also send:**\n\n' + miss + '\n\n' : '') +
       'Tap the button below to send your links and details. They go straight into your application:\n\n[UPDATE LINK]\n\nOnce we have it, we will continue reviewing your application.' + bye };
   }
+  if(t==='testweek'){
+    var tw = aeTwDays_(), n = tw.length || 5, twPay = aeV_('ae-tw-pay'), twBring = aeV_('ae-tw-bring'), twNote = aeV_('ae-tw-notes'), twBy = aeV_('ae-tw-by');
+    return { subject:'ClickLounge Studio — Your ' + n + '-Day Test Week Schedule', body: hi +
+      'Good news! We enjoyed meeting you and would like to invite you to a **' + n + '-day test week** at ClickLounge Studio. You will work on the tasks of the role you applied for, with guidance from our team.\n\n' +
+      '**Your schedule**\n\n' +
+      (tw.length ? tw.map(function(d, k){ return '- **Day ' + (k+1) + ':** ' + aeDate_(d.date) + ', ' + aeTime_(d.start) + (d.end ? ' to ' + aeTime_(d.end) : ''); }).join('\n') : '(set the schedule)') + '\n\n' +
+      '**Details**\n\n- **Where:** ClickLounge Studio' + (twPay ? '\n- **Pay:** ' + twPay + ' per day' : '') + (twBring ? '\n- **Bring:** ' + twBring : '') + '\n\n' +
+      'Please arrive 10 minutes early each day. If you will be late or cannot come, let us know as soon as you can.\n\n' +
+      '**What we will look at**\n\n' +
+      '- Punctuality and reliability\n- How you treat our clients\n- Quality and care in your work\n- How quickly you learn and take feedback\n- Teamwork with the rest of the staff\n\n' +
+      'At the end of the test week we will sit down with you, share our feedback, and let you know if we can offer you the position.\n\n' +
+      (twNote ? twNote + '\n\n' : '') +
+      '**Please reply to this email' + (twBy ? ' by ' + aeDate_(twBy) : '') + ' to confirm you can make all ' + n + ' days.** If any day does not work for you, tell us which one and we will try to adjust it.\n\nWe look forward to working with you!' + bye };
+  }
   if(t==='workinterview'){
     var days = parseInt(aeV_('ae-wi-days'),10) || 5, hrs = parseInt(aeV_('ae-wi-hours'),10) || 6;
     var pay = aeV_('ae-wi-pay'), bring = aeV_('ae-wi-bring'), extra = aeV_('ae-wi-notes');
@@ -3926,16 +3965,33 @@ function aeBuildDraft_(){
       '- **Where:** ClickLounge Studio' +
       (pay ? '\n- **Pay:** ' + pay + ' for the ' + hrs + '-hour day' : '') +
       (bring ? '\n- **Bring:** ' + bring : '') + '\n\n' +
-      '**After the working interview: a ' + days + '-day test week**\n\n' +
-      'If the working interview goes well, we will invite you to a ' + days + '-day test week with us. Each day is a ' + hrs + '-hour shift on the tasks of the role you applied for, with guidance from our team.' +
-      (pay ? ' You will be paid ' + pay + ' for each ' + hrs + '-hour day.' : '') + '\n\n' +
-      'During the test week we will look at:\n\n' +
-      '- Punctuality and reliability\n- How you treat our clients\n- Quality and care in your work\n- How quickly you learn and take feedback\n- Teamwork with the rest of the staff\n\n' +
-      'At the end of the test week we will sit down with you, share our feedback, and let you know if we can offer you the position.\n\n' +
+      'If it goes well, the next step is a ' + days + '-day test week. We will send the schedule and details in a separate email.\n\n' +
       (extra ? extra + '\n\n' : '') +
       '**Please reply to this email to confirm you can make it.** If the schedule does not work for you, reply with a day and time that does.\n\nWe look forward to working with you!' + bye };
   }
   return { subject:'', body:'' };
+}
+// Test week: 5 editable rows (clear a date to drop that day)
+function aeTwReset_(){
+  var h = '';
+  for(var k=0;k<5;k++) h += '<div style="display:flex;gap:6px;align-items:center;margin-bottom:6px;flex-wrap:wrap;"><span style="font-size:11px;font-weight:700;width:40px;">Day '+(k+1)+'</span>'+
+    '<input class="fi" type="date" id="ae-tw-d'+k+'" aria-label="Day '+(k+1)+' date" style="flex:2;min-width:130px;">'+
+    '<input class="fi" type="time" id="ae-tw-s'+k+'" aria-label="Day '+(k+1)+' start" value="10:00" style="flex:1;min-width:95px;">'+
+    '<input class="fi" type="time" id="ae-tw-e'+k+'" aria-label="Day '+(k+1)+' end" value="16:00" style="flex:1;min-width:95px;"></div>';
+  document.getElementById('ae-tw-rows').innerHTML = h;
+}
+function aeTwFill_(){
+  var f = aeV_('ae-tw-first'); if(!f) return;
+  for(var k=0;k<5;k++){
+    var d = new Date(+f.slice(0,4), +f.slice(5,7)-1, +f.slice(8,10)+k);
+    document.getElementById('ae-tw-d'+k).value = ppDateStr(d.getFullYear(), d.getMonth()+1, d.getDate());
+  }
+  aeFillDraft_(false);
+}
+function aeTwDays_(){
+  var out = [];
+  for(var k=0;k<5;k++){ var d = aeV_('ae-tw-d'+k); if(d) out.push({ date:d, start:aeV_('ae-tw-s'+k), end:aeV_('ae-tw-e'+k) }); }
+  return out.sort(function(a,b){ return (a.date+a.start).localeCompare(b.date+b.start); });
 }
 function aeInsertUpdateLink_(){
   var ta = document.getElementById('ae-body'), v = ta.value;
@@ -3962,6 +4018,20 @@ async function sendApplicantEmail(){
   var body    = String(document.getElementById('ae-body').value||'').trim();
   if(!subject || !body){ showToast('The email needs a subject and a message.'); return; }
   if(/\(list what is missing\)/.test(body)){ showToast('Replace "(list what is missing)" first.'); return; }
+  if(document.getElementById('ae-template').value==='testweek'){
+    var twd = aeTwDays_(), seen = {};
+    if(twd.length < 5 && !confirm('Only '+twd.length+' of 5 test week days are set. Send anyway?')) return;
+    if(!twd.length || /\(set the schedule\)/.test(body)){ showToast('Set the test week schedule first.'); return; }
+    for(var q=0;q<twd.length;q++){
+      if(seen[twd[q].date]){ showToast('Two test days have the same date.'); return; } seen[twd[q].date] = 1;
+      if(!twd[q].start || (twd[q].end && twd[q].end <= twd[q].start)){ showToast('Check the times on '+aeDate_(twd[q].date)+'.'); return; }
+      if(twd[q].date < todayPHT()){ showToast(aeDate_(twd[q].date)+' is already past.'); return; }
+      if(body.indexOf(aeDate_(twd[q].date)+', '+aeTime_(twd[q].start)+(twd[q].end ? ' to '+aeTime_(twd[q].end) : '')) < 0){
+        if(!confirm('The schedule in the message does not match the dates and times above. The tracker will use the ones above. Send anyway?')) return;
+        break;
+      }
+    }
+  }
   if(/\(paste the booking link\)/.test(body)){ showToast('Paste the booking calendar link first.'); return; }
   var payload = { adminPin:ADMIN_PIN_STORED, id:id, email:email, name:name, template:'custom', subject:subject, body:body };
   var tplUsed = document.getElementById('ae-template').value, logNote = '';
@@ -3976,6 +4046,8 @@ async function sendApplicantEmail(){
     logNote = 'asked for: ' + ask.join('; ');
   } else if(tplUsed==='missinginfo'){
     logNote = 'asked for: ' + aeV_('ae-missing-notes');
+  } else if(tplUsed==='testweek'){
+    logNote = 'test week: ' + aeTwDays_().map(function(d){ return d.date + ' ' + aeTime_(d.start); }).join(', ');
   } else if(tplUsed==='workinterview'){
     logNote = 'working interview ' + aeV_('ae-wi-date') + ' ' + aeTime_(aeV_('ae-wi-time')) + (aeV_('ae-wi-pay') ? ', ' + aeV_('ae-wi-pay') + '/' + (aeV_('ae-wi-hours')||'6') + 'h' : '');
   } else if(tplUsed==='interview'){
