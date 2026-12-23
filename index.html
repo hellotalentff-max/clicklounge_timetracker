@@ -668,6 +668,19 @@ button:disabled{opacity:.5;cursor:default;}
         </div>
       </div>
       <div id="inc-output"></div>
+
+      <div class="aform" style="margin-top:18px;">
+        <div class="aform-title">🎁 Annual Bonus</div>
+        <div style="font-size:11px;color:var(--muted);margin-bottom:14px;line-height:1.5;">
+          A year-end bonus from the year's net profit. Pool = the smaller of a share of the year's net profit and what is left above the profit target after the incentives already paid that year.
+          Shared by hours worked × attendance factor (attendance % × on-time %). Separate from 13th month pay, which the law requires for employees.
+        </div>
+        <div style="display:flex;gap:8px;align-items:end;flex-wrap:wrap;">
+          <div class="fg" style="margin:0;"><label class="fl">Year</label><input class="fi" type="number" id="ann-year" min="2024" max="2100" step="1" style="width:100px;"></div>
+          <button class="btn btn-t" onclick="annGenerate()">🎁 Calculate</button>
+        </div>
+      </div>
+      <div id="ann-output"></div>
     </div>
 
     <!-- REVIEWS -->
@@ -5746,6 +5759,154 @@ function incResetComm(){
 function incInit(){
   var el = document.getElementById('inc-month');
   if(el && !el.value) el.value = todayPHT().slice(0,7);
+  var ay = document.getElementById('ann-year');
+  if(ay && !ay.value) ay.value = todayPHT().slice(0,4);
+}
+
+// ════════ ANNUAL BONUS ════════
+// Pool = min(pct % of the year's net profit, net − target × revenue − incentives already paid that year).
+// Points = hours worked × factor; factor = attendance % (days worked ÷ scheduled days, leave excluded, max 100)
+// × on-time % (days not late over 15 min ÷ days worked) − 5 per "client arrived first"; under 70% → no share.
+// Settings per year on this device: localStorage tc_ann_<year> = { pct, gate, paid, noShare{name:true} }.
+var ANN = { pct: 5, minFactor: 70, clientFirstPts: 5 };
+var ANN_DATA = null;
+function annInputs_(y){ try{ return JSON.parse(localStorage.getItem('tc_ann_'+y) || '') || {}; }catch(e){ return {}; } }
+function annSave(field, name, val){
+  if(!ANN_DATA) return;
+  var inp = ANN_DATA.inputs;
+  if(field === 'noShare'){ inp.noShare = inp.noShare || {}; if(val) inp.noShare[name] = true; else delete inp.noShare[name]; }
+  else { var n = parseFloat(val); if(String(val).trim() !== '' && isFinite(n) && n >= 0) inp[field] = n; else delete inp[field]; }
+  try{ localStorage.setItem('tc_ann_'+ANN_DATA.year, JSON.stringify(inp)); }catch(e){}
+  annRender();
+}
+// Incentive payouts recorded in the monthly Incentives tab on this device for that year
+function annPaidIncentives_(y){
+  var t = 0, n = 0;
+  for(var m = 1; m <= 12; m++){
+    var po = incInputs_(y+'-'+String(m).padStart(2,'0')).payout || {};
+    Object.keys(po).forEach(function(k){ var a = parseFloat(po[k] && po[k].amt) || 0; if(a){ t += a; n++; } });
+  }
+  return { amt: Math.round(t*100)/100, count: n };
+}
+async function annGenerate(){
+  var y = String(parseInt((document.getElementById('ann-year')||{}).value, 10) || '');
+  var out = document.getElementById('ann-output');
+  if(!/^\d{4}$/.test(y)){ showToast('⚠ Enter a year'); return; }
+  var from = y+'-01-01', to = perfCapTo_(y+'-12-31');
+  if(to < from){ showToast('⚠ That year hasn\'t started yet'); return; }
+  out.innerHTML = '<div style="text-align:center;padding:30px;color:var(--muted);font-size:13px;">🎁 Pulling the year\'s sales from the POS and attendance from time logs… this can take a minute or two.</div>';
+  try{
+    var res = await Promise.all([
+      (_posAll && _posAll.d && Date.now() - _posAll.at < 10*60*1000) ? Promise.resolve(_posAll.d) : posGas('getAll', {}),
+      gas('generatePayroll', { adminPin: ADMIN_PIN_STORED, employee: '', from: from, to: to })
+    ]);
+    var pos = res[0] || {}, pay = res[1] || {};
+    _posAll = { at: Date.now(), d: pos };
+    if(!pay.ok) throw new Error(pay.error || 'Could not load time logs');
+    if(!Array.isArray(pos.transactions)) throw new Error('Could not load sales from the POS');
+    var months = [];
+    for(var m = 1; m <= 12; m++){
+      var ym = y+'-'+String(m).padStart(2,'0'); if(ym+'-01' > to) break;
+      var inM = function(d){ return String(d||'').slice(0,7) === ym; };
+      var rev = pos.transactions.filter(function(t){ return inM(t.date) && !String(t.invoiceNum||'').startsWith('[VOID]'); }).reduce(function(a,t){ return a+(+t.total||0); },0);
+      // Same as the monthly tab and the POS report: the expenses sheet, or that month's EOD reports when it has none
+      var exps = (pos.expenses||[]).filter(function(e){ return inM(e.date); });
+      if(!exps.length) (pos.eodReports||[]).filter(function(r){ return inM(r.date); }).forEach(function(r){
+        var ex = r.expenses; if(typeof ex === 'string'){ try{ ex = JSON.parse(ex); }catch(e){ ex = []; } }
+        (Array.isArray(ex)?ex:[]).forEach(function(e){ exps.push(e); });
+      });
+      months.push({ ym: ym, revenue: rev, expenses: exps.reduce(function(a,e){ return a+(+e.amt||0); },0) });
+    }
+    var staff = incStaff_(), att = {};
+    staff.forEach(function(s){
+      var pe = (pay.report||[]).find(function(x){ return x.name === s.name; }) || { logs: [], leaves: [] };
+      att[s.name] = perfAttendance_(s, pe, from, to);
+    });
+    ANN_DATA = { year: y, from: from, to: to, months: months, staff: staff, att: att, inputs: annInputs_(y) };
+    annRender();
+  }catch(e){
+    out.innerHTML = '<div style="color:var(--danger);padding:14px;font-size:12px;border:1px solid var(--danger);border-radius:8px;background:rgba(192,84,74,.05);">❌ '+esc(e.message)+'</div>';
+  }
+}
+function annCompute_(){
+  var d = ANN_DATA, inp = d.inputs, noShare = inp.noShare || {};
+  var revenue = d.months.reduce(function(a,m){ return a+m.revenue; },0), expenses = d.months.reduce(function(a,m){ return a+m.expenses; },0);
+  var net = revenue - expenses;
+  var pct = inp.pct != null ? inp.pct : ANN.pct;
+  var gate = (inp.gate != null ? inp.gate : INC.gateMargin*100) / 100;
+  var rec = annPaidIncentives_(d.year), paid = inp.paid != null ? inp.paid : rec.amt;
+  var byPct = Math.max(0, net) * pct / 100, left = Math.max(0, net - gate*revenue - paid);
+  var pool = Math.min(byPct, left);
+  var rows = d.staff.map(function(s){
+    var a = d.att[s.name] || {};
+    var attPct = a.expectedDays > 0 ? Math.min(100, a.daysWorked / a.expectedDays * 100) : 0;
+    var onTimePct = a.daysWorked > 0 ? Math.max(0, (a.daysWorked - (a.lateDays||0)) / a.daysWorked * 100) : 0;
+    var factor = Math.max(0, Math.round(attPct * onTimePct / 100 - (a.clientFirst||0) * ANN.clientFirstPts));
+    var hours = parseFloat(a.totalHours) || 0, excluded = !!noShare[s.name];
+    var out = excluded || hours <= 0 || factor < ANN.minFactor;
+    return { name: s.name, type: s.type||'', hours: hours, days: a.daysWorked||0, expected: a.expectedDays||0, late: a.lateDays||0, clientFirst: a.clientFirst||0,
+      attPct: attPct, onTimePct: onTimePct, factor: factor, excluded: excluded, points: out ? 0 : hours * factor / 100 };
+  });
+  var totalPoints = rows.reduce(function(t,r){ return t+r.points; },0);
+  if(!totalPoints) pool = 0;
+  rows.forEach(function(r){ r.share = totalPoints ? Math.round(pool * r.points / totalPoints * 100)/100 : 0; });
+  return { revenue: revenue, expenses: expenses, net: net, margin: revenue ? net/revenue : 0, pct: pct, gate: gate, paid: paid, rec: rec, byPct: byPct, left: left, pool: pool, totalPoints: totalPoints, rows: rows,
+    after: revenue ? (net - paid - pool)/revenue : 0 };
+}
+function annRender(){
+  var d = ANN_DATA, out = document.getElementById('ann-output');
+  if(!d || !out) return;
+  var c = annCompute_(), inp = d.inputs, running = d.to < d.year+'-12-31';
+  var card = 'background:var(--white);border:1px solid var(--border);border-radius:12px;padding:16px;margin-bottom:14px;';
+  var r1 = function(n){ return Math.round(n*10)/10; };
+  var stat = function(lbl, val, col){ return '<div style="flex:1;min-width:110px;"><div style="font-size:9px;text-transform:uppercase;letter-spacing:1px;color:var(--muted);font-weight:700;">'+lbl+'</div><div style="font-size:17px;font-weight:800;color:'+(col||'var(--slate)')+';">'+val+'</div></div>'; };
+  var numIn = function(field, val, w, ph){ return '<input class="fi" type="number" min="0" step="1" style="width:'+(w||80)+'px;padding:4px 8px;" value="'+(val!=null?val:'')+'"'+(ph!=null?' placeholder="'+ph+'"':'')+' onchange="annSave(\''+field+'\',null,this.value)">'; };
+  var html = '<div style="'+card+'border:2px solid #b8860b;">'+
+    '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;">'+
+      '<div style="font-size:13px;font-weight:700;color:var(--slate);">🎁 Annual bonus '+esc(d.year)+' · '+esc(d.from)+' → '+esc(d.to)+'</div>'+
+      '<div style="font-size:20px;font-weight:800;color:'+(c.pool>0?'var(--success)':'var(--muted)')+';">'+incPeso(c.pool)+'</div>'+
+    '</div>'+
+    '<div style="display:flex;gap:12px;flex-wrap:wrap;">'+
+      stat('Revenue', incPeso(c.revenue))+stat('Expenses', incPeso(c.expenses))+
+      stat('Net income', incPeso(c.net), c.net>=0?'var(--success)':'var(--danger)')+
+      stat('Margin', r1(c.margin*100)+'%', c.margin>=c.gate?'var(--success)':'var(--danger)')+
+      stat('Margin after bonus', r1(c.after*100)+'%', c.after>=c.gate-0.0005?'var(--success)':'var(--danger)')+
+    '</div>'+
+    '<div style="font-size:11px;color:var(--muted);line-height:1.6;margin-top:10px;">Pool = the smaller of <strong>'+c.pct+'% of net income</strong> ('+incPeso(c.byPct)+') and <strong>what is left above '+r1(c.gate*100)+'%</strong> after '+incPeso(c.paid)+' of incentives already paid this year ('+incPeso(c.left)+').</div>'+
+    '<div style="display:flex;gap:14px;flex-wrap:wrap;align-items:center;font-size:11.5px;margin-top:10px;">'+
+      '<label style="display:flex;align-items:center;gap:6px;">Share of net income '+numIn('pct', c.pct, 64)+' %</label>'+
+      '<label style="display:flex;align-items:center;gap:6px;">Profit target '+numIn('gate', r1(c.gate*100), 64)+' %</label>'+
+      '<label style="display:flex;align-items:center;gap:6px;">Incentives already paid this year ₱'+numIn('paid', inp.paid, 110, c.rec.amt)+'</label>'+
+    '</div>'+
+    '<div style="font-size:10px;color:var(--muted);margin-top:6px;">'+(inp.paid != null ? 'Using the amount you entered.' : 'Filled from the '+c.rec.count+' incentive payout'+(c.rec.count!==1?'s':'')+' recorded on this device ('+incPeso(c.rec.amt)+'). Type the real total if some were paid elsewhere.')+
+      (running ? ' Year still running — figures are up to today.' : '')+'</div>'+
+  '</div>';
+
+  html += '<div style="'+card+'">'+
+    '<div style="font-size:13px;font-weight:700;color:var(--slate);margin-bottom:4px;">👥 Shares</div>'+
+    '<div style="font-size:11px;color:var(--muted);margin-bottom:10px;line-height:1.5;">Points = hours × factor. Factor = attendance % (days worked ÷ scheduled days, approved leave excluded) × on-time % (days not late over 15 min ÷ days worked) − '+ANN.clientFirstPts+' per "client arrived first". Under '+ANN.minFactor+'% → no share. Untick anyone who shouldn\'t share (owner, people who left).</div>'+
+    '<div style="overflow-x:auto;"><table class="dtr-table" style="width:100%;font-size:11px;min-width:640px;"><thead><tr><th>Shares</th><th>Staff</th><th>Hours</th><th>Days worked</th><th>Attendance</th><th>On time</th><th>Client first</th><th>Factor</th><th>Points</th><th>Bonus</th><th></th></tr></thead><tbody>'+
+    c.rows.map(function(r){
+      var safe = String(r.name).replace(/\\/g,'\\\\').replace(/'/g,"\\'").replace(/"/g,'&quot;');
+      var note = r.excluded ? 'not sharing' : r.hours <= 0 ? 'no hours' : r.factor < ANN.minFactor ? 'under '+ANN.minFactor+'%' : '';
+      return '<tr'+(r.points?'':' style="color:var(--muted);"')+'>'+
+        '<td><input type="checkbox" '+(r.excluded?'':'checked')+' onchange="annSave(\'noShare\',\''+safe+'\',!this.checked)"></td>'+
+        '<td><strong>'+esc(r.name)+'</strong><div style="font-size:9px;">'+esc(note || r.type)+'</div></td>'+
+        '<td>'+r1(r.hours)+'</td><td>'+r.days+' of '+r.expected+'</td><td>'+Math.round(r.attPct)+'%</td><td>'+Math.round(r.onTimePct)+'% <span style="font-size:9px;">('+r.late+' late)</span></td><td>'+r.clientFirst+'</td>'+
+        '<td style="font-weight:700;color:'+(r.factor>=ANN.minFactor?'var(--success)':'var(--danger)')+';">'+r.factor+'%</td><td>'+r1(r.points)+'</td>'+
+        '<td><strong>'+incPeso(r.share)+'</strong></td>'+
+        '<td>'+(r.share > 0 && !running ? '<button class="btn btn-outline btn-sm" onclick="annRecordPayout(\''+safe+'\','+r.share+')">💰 Record</button>' : '')+'</td></tr>';
+    }).join('')+
+    '</tbody></table></div>'+
+    '<div style="font-size:11px;color:var(--muted);text-align:right;margin-top:8px;">Total: <strong style="color:var(--slate);">'+incPeso(c.rows.reduce(function(t,r){ return t+r.share; },0))+'</strong></div>'+
+    '<div style="font-size:10px;color:var(--muted);margin-top:6px;">Scheduled days use 5 a week for part-time and contractors and 6 for full-time. Days off by agreement should be logged as approved leave so they don\'t count as missed. '+(running ? 'The Record button appears once the year is over.' : '')+'</div>'+
+  '</div>';
+  out.innerHTML = html;
+}
+function annRecordPayout(name, amt){
+  if(!ANN_DATA) return;
+  openPayoutModal(name, amt, ANN_DATA.from, ANN_DATA.to, {});
+  setTimeout(function(){ var n = document.getElementById('po-notes'); if(n && !n.value) n.value = 'Annual bonus '+ANN_DATA.year; }, 50);
 }
 
 // Incentives are paid on the 5th of the following month, so last month's counts
