@@ -5570,7 +5570,9 @@ var INC = {
   lateFee: 200, lateGraceMin: 15,                // client late over 15 min and no Late Fee invoiced → off that day's fund
   lateHmuEarlyMin: 90,                           // hair & makeup packages are due 1.5 hours before the slot
   lateFeeStart: '2026-11-06',                    // late arrivals before this date are not deducted
-  directFrom: '2026-11'                          // from this month, plain add-ons pay the seller directly (before: into the fund)
+  directFrom: '2026-11',                         // from this month, plain add-ons pay the seller directly (before: into the fund)
+  // Profit-share bonus: a pool from net profit, shared by hours worked × attendance factor
+  ps: { from: '2026-12', pct: 10, latePct: 5, absentPct: 15, clientFirstPct: 10, minFactor: 70 }
 };
 var INC_DATA = null;
 
@@ -5811,7 +5813,7 @@ var incSum_ = function(items, addon){ return items.reduce(function(a,i){ return 
 function incGateInfo_(c){
   var d = INC_DATA, net = d.revenue - d.expenses;
   var addon = 0, owed = 0;
-  d.staff.forEach(function(s){ var it = c.people[s.name].items; addon += incSum_(it, true); owed += incSum_(it, false); });
+  d.staff.forEach(function(s){ var it = c.people[s.name].items.filter(function(i){ return !i.ps; }); addon += incSum_(it, true); owed += incSum_(it, false); });
   var room = Math.max(0, net - addon - incTarget_()*d.revenue);
   return { addon: addon, owed: owed, room: room, factor: owed > 0 ? Math.min(1, room/owed) : (room > 0 ? 1 : 0) };
 }
@@ -6150,7 +6152,51 @@ function incCompute_(){
     add(s.name, 'Add-on fund share', sh.days+' day'+(sh.days!==1?'s':'')+' clocked in · add-ons sold on those days'+(noOneIn?' + part of days nobody clocked in':''), addonPart, true);
     if(bonusPart) add(s.name, 'Bonus pool share', 'team bonus / referral bookings, shared by days worked', bonusPart);
   });
-  return { people: people, fund: fund, fundTotal: fundTotal, shares: shares, pool: pool, noOneIn: noOneIn, unassigned: unassigned, fbPct: fbPct };
+  var res = { people: people, fund: fund, fundTotal: fundTotal, shares: shares, pool: pool, noOneIn: noOneIn, unassigned: unassigned, fbPct: fbPct };
+  res.ps = incProfitShare_(res);
+  if(res.ps.on) res.ps.rows.forEach(function(r){
+    if(!(r.share > 0) || !people[r.name]) return;
+    people[r.name].items.push({ label: 'Profit-share bonus', detail: Math.round(r.hours*10)/10+' h × '+r.factor+'% attendance = '+Math.round(r.points*10)/10+' of '+Math.round(res.ps.totalPoints*10)/10+' points',
+      amt: Math.round(r.share*100)/100, addon: true, ps: true });
+  });
+  return res;
+}
+
+// ── Profit-share bonus ──
+// Pool = the smaller of (pct % of net profit) and (what is left above the profit target after every other
+// incentive is paid), so it never pulls the studio under target. Each person earns points =
+// hours worked × attendance factor; factor = 100% − 5% per late day (over 15 min) − 15% per missed day
+// (scheduled days not worked, approved leave excluded) − 10% per "client arrived first"; under 70% → no share.
+// Only staff who share the fund this month take part. Settings per month: inputs.ps {pct, on}.
+function incPsSettings_(inp, ym){
+  var x = (inp && inp.ps) || {}, pct = parseFloat(x.pct);
+  return { pct: isFinite(pct) && pct >= 0 ? pct : INC.ps.pct, on: x.on != null ? !!x.on : ym >= INC.ps.from };
+}
+function incProfitShare_(c){
+  var d = INC_DATA, inp = d.inputs || {}, set = incPsSettings_(inp, d.ym), noShare = inp.noShare || {};
+  var net = d.revenue - d.expenses, gi = incGateInfo_(c);
+  var left = Math.max(0, net - incTarget_()*d.revenue - gi.addon - gi.owed*gi.factor);
+  var byPct = Math.max(0, net) * set.pct / 100;
+  var pool = Math.min(byPct, left);
+  var rows = d.staff.map(function(s){
+    var att = (d.perf[s.name] || {}).att || {};
+    var hours = parseFloat(att.totalHours) || 0;
+    var late = att.lateDays || 0, missed = Math.max(0, (att.expectedDays||0) - (att.daysWorked||0)), cf = att.clientFirst || 0;
+    var factor = Math.max(0, 100 - late*INC.ps.latePct - missed*INC.ps.absentPct - cf*INC.ps.clientFirstPct);
+    var out = !!noShare[s.name] || factor < INC.ps.minFactor || hours <= 0;
+    return { name: s.name, hours: hours, late: late, missed: missed, clientFirst: cf, factor: factor, excluded: !!noShare[s.name], points: out ? 0 : hours*factor/100 };
+  });
+  var totalPoints = rows.reduce(function(t,r){ return t + r.points; }, 0);
+  rows.forEach(function(r){ r.share = totalPoints > 0 ? pool * r.points / totalPoints : 0; });
+  return { on: set.on, pct: set.pct, net: net, byPct: byPct, left: left, pool: totalPoints > 0 ? pool : 0, totalPoints: totalPoints, rows: rows };
+}
+function incSavePs(field, val){
+  if(!INC_DATA) return;
+  var inp = INC_DATA.inputs; inp.ps = inp.ps || {};
+  if(field === 'on') inp.ps.on = !!val;
+  else { var n = parseFloat(val); if(isFinite(n) && n >= 0 && n <= 50) inp.ps.pct = n; else delete inp.ps.pct; }
+  try{ localStorage.setItem('tc_inc_'+INC_DATA.ym, JSON.stringify(inp)); }catch(e){}
+  incRender();
 }
 
 function incRender(){
@@ -6165,7 +6211,8 @@ function incRender(){
   var target = incTarget_();
   var pass = factor > 0;
   var gatePct = Math.round(target*1000)/10;
-  var afterMargin = d.revenue > 0 ? (net - addonOwed - owed*factor)/d.revenue : 0;
+  var psPaid = c.ps && c.ps.on ? c.ps.pool : 0;
+  var afterMargin = d.revenue > 0 ? (net - addonOwed - owed*factor - psPaid)/d.revenue : 0;
   var gateBadge = factor >= 1 ? '✓ Paid in full'
                : factor > 0 ? '⚠ Other incentives paid at '+Math.round(factor*100)+'% to keep '+gatePct+'%'
                : '✗ Under '+gatePct+'% — add-on commission only this month';
@@ -6235,6 +6282,32 @@ function incRender(){
     '</div>';
   })();
 
+  html += (function(){
+    var ps = c.ps, P = INC.ps, r1 = function(n){ return Math.round(n*10)/10; };
+    return '<div style="'+card+'border-left:4px solid #b8860b;">'+
+      '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">'+
+        '<div style="font-size:13px;font-weight:700;color:var(--slate);">🏆 Profit-share bonus · '+esc(incMonthName_(d.ym))+'</div>'+
+        '<div style="font-size:16px;font-weight:800;color:'+(ps.pool>0?'var(--success)':'var(--muted)')+';">'+incPeso(ps.pool)+'</div>'+
+      '</div>'+
+      '<div style="font-size:11px;color:var(--muted);line-height:1.6;">Pool = the smaller of <strong>'+ps.pct+'% of net profit</strong> ('+incPeso(ps.byPct)+') and <strong>what is left above '+gatePct+'%</strong> after all other incentives ('+incPeso(ps.left)+'), so the studio always keeps its target.'+
+        ' Shared by <strong>hours worked × attendance factor</strong>. Factor starts at 100%: −'+P.latePct+'% per late day (over 15 min), −'+P.absentPct+'% per missed scheduled day (approved leave excluded), −'+P.clientFirstPct+'% per "client arrived first". Under '+P.minFactor+'% → no share.</div>'+
+      '<div style="display:flex;gap:14px;flex-wrap:wrap;align-items:center;font-size:11.5px;margin:10px 0;">'+
+        '<label style="display:flex;align-items:center;gap:6px;">Share of net profit <input class="fi" type="number" min="0" max="50" step="1" style="width:64px;padding:4px 8px;" value="'+ps.pct+'" onchange="incSavePs(\'pct\',this.value)"> %</label>'+
+        '<label style="display:flex;align-items:center;gap:6px;cursor:pointer;"><input type="checkbox" '+(ps.on?'checked':'')+' onchange="incSavePs(\'on\',this.checked)"> Add to this month\'s payouts</label>'+
+      '</div>'+
+      '<div style="overflow-x:auto;"><table class="dtr-table" style="width:100%;font-size:11px;min-width:560px;"><thead><tr><th>Staff</th><th>Hours</th><th>Late days</th><th>Missed days</th><th>Client first</th><th>Factor</th><th>Points</th><th>Share</th></tr></thead><tbody>'+
+      ps.rows.map(function(r){
+        var note = r.excluded ? 'not sharing the fund this month' : r.hours <= 0 ? 'no hours' : r.factor < P.minFactor ? 'under '+P.minFactor+'%' : '';
+        return '<tr'+(r.points?'':' style="color:var(--muted);"')+'><td><strong>'+esc(r.name)+'</strong>'+(note?'<div style="font-size:9px;">'+esc(note)+'</div>':'')+'</td>'+
+          '<td>'+r1(r.hours)+'</td><td>'+r.late+'</td><td>'+r.missed+'</td><td>'+r.clientFirst+'</td>'+
+          '<td style="color:'+(r.factor>=P.minFactor?'var(--success)':'var(--danger)')+';font-weight:700;">'+r.factor+'%</td><td>'+r1(r.points)+'</td><td><strong>'+incPeso(r.share)+'</strong></td></tr>';
+      }).join('')+
+      '</tbody></table></div>'+
+      '<div style="font-size:10px;color:var(--muted);margin-top:8px;">'+(ps.on ? 'Shares are added to each person\'s breakdown and payout as "Profit-share bonus".' : 'Not added to payouts this month — tick the box to include it.')+
+        (d.range.to < d.range.monthEnd ? ' Month still running — figures are up to today.' : '')+' Missed days compare days worked with the usual '+'5 (part-time) or 6 (full-time) days a week.</div>'+
+    '</div>';
+  })();
+
   html += '<div style="'+card+'">'+
     '<div style="font-size:13px;font-weight:700;color:var(--slate);margin-bottom:2px;">📝 Month-end counts</div>'+
     '<div style="font-size:10px;color:var(--muted);margin-bottom:12px;">Enter these at month end. Saved on this device for '+esc(d.ym)+'.</div>'+
@@ -6281,12 +6354,12 @@ function incRender(){
       '<div style="font-size:13px;font-weight:700;color:var(--slate);">📋 Incentive breakdown · '+esc(incMonthName_(d.ym))+'</div>'+
       '<button class="btn btn-t btn-sm" onclick="incEmailAll()"'+(emailed?'':' disabled title="No staff emails on file"')+'>📧 Email each staff their report</button>'+
     '</div>'+
-    '<div style="overflow-x:auto;"><table class="dtr-table" style="width:100%;font-size:11.5px;min-width:520px;"><thead><tr><th>Staff</th><th>Add-on commission</th><th>Other incentives</th><th>Earned</th><th>Payout</th><th></th></tr></thead><tbody>'+
+    '<div style="overflow-x:auto;"><table class="dtr-table" style="width:100%;font-size:11.5px;min-width:520px;"><thead><tr><th>Staff</th><th>Add-on commission</th><th>Other incentives</th><th>Profit share</th><th>Earned</th><th>Payout</th><th></th></tr></thead><tbody>'+
     d.staff.map(function(s, k){
-      var it = c.people[s.name].items, a = incSum_(it, true), o = incSum_(it, false), em = incStaffEmail_(s.name);
+      var it = c.people[s.name].items, psv = it.reduce(function(t,i){ return t + (i.ps ? i.amt : 0); },0), a = incSum_(it, true) - psv, o = incSum_(it, false), em = incStaffEmail_(s.name);
       return '<tr><td><strong>'+esc(s.name)+'</strong><div style="font-size:9px;color:var(--muted);">'+esc(em||'no email on file')+'</div></td>'+
         '<td>'+incPeso(a)+'</td><td>'+incPeso(o)+(o && factor<1?' <span style="font-size:9px;color:var(--gold);">×'+Math.round(factor*100)+'%</span>':'')+'</td>'+
-        '<td>'+incPeso(a+o)+'</td><td><strong>'+incPeso(incPaid_(it, factor))+'</strong></td>'+
+        '<td>'+(psv?incPeso(psv):'—')+'</td><td>'+incPeso(a+o+psv)+'</td><td><strong>'+incPeso(incPaid_(it, factor))+'</strong></td>'+
         '<td><button class="btn btn-outline btn-sm" id="inc-mail-'+d.staff.filter(function(x){ return incStaffEmail_(x.name); }).indexOf(s)+'-'+esc(s.name.replace(/\W/g,''))+'" onclick="incEmailReport(\''+escAttr(s.name).replace(/"/g,'&quot;')+'\', this)"'+(em?'':' disabled title="Add an email in Staff first"')+'>📧 Email</button></td></tr>';
     }).join('')+
     '</tbody></table></div>'+
