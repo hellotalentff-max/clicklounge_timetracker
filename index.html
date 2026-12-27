@@ -1088,6 +1088,7 @@ button:disabled{opacity:.5;cursor:default;}
         <select class="fi" id="ae-template" onchange="onApplicantEmailTemplateChange()">
           <option value="meetbook">💻 Online interview (Google Meet) — pick a slot</option>
           <option value="interview">🗓 Interview Invitation</option>
+          <option value="offer">🎉 Accepted — job offer discussion</option>
           <option value="decline">✗ Decline — Position Unavailable</option>
           <option value="followup">📎 Missing info / can't open link</option>
           <option value="workinterview">🧪 Working interview (1 day)</option>
@@ -1111,6 +1112,14 @@ button:disabled{opacity:.5;cursor:default;}
           <div class="fg"><label class="fl">Interview Time</label><input class="fi" type="time" id="ae-int-time"></div>
         </div>
         <div class="fg"><label class="fl">Location / Notes (optional)</label><input class="fi" id="ae-int-notes" placeholder="e.g. ClickLounge Studio, bring valid ID"></div>
+      </div>
+
+      <div id="ae-fields-offer" style="display:none;">
+        <div class="fg"><label class="fl">Position</label><input class="fi" id="ae-of-pos" placeholder="e.g. Photographer"></div>
+        <div class="aform-grid">
+          <div class="fg"><label class="fl">Discussion date</label><input class="fi" type="date" id="ae-of-date"></div>
+          <div class="fg"><label class="fl">Time</label><input class="fi" type="time" id="ae-of-time"></div>
+        </div>
       </div>
 
       <div id="ae-fields-followup" style="display:none;">
@@ -3417,7 +3426,7 @@ var APT_CRIT = [
   {k:'team',   l:'Team & culture fit',            w:10, h:'Gets along with the team, shares the studio\'s values'},
   {k:'work',   l:'Working interview / test week', w:10, h:'How they did on real sessions (leave blank until done)'}
 ];
-var APT_KIND = { interview:'💬 Interview', working:'🧪 Working interview', test:'🗓 Test week day' };
+var APT_KIND = { interview:'💬 Interview', working:'🧪 Working interview', test:'🗓 Test week day', offer:'🎉 Job offer talk' };
 var APT_IVST = { scheduled:'Scheduled', done:'✓ Done', noshow:'✗ No-show', resched:'↻ Moved', cancelled:'Cancelled' };
 var aptFilter_ = 'all', aptCur_ = null;
 
@@ -3537,6 +3546,13 @@ async function aptAfterEmail_(id, tpl){
       if(!t.iv.some(function(v){ return v.kind===kind && v.date===date && v.status==='scheduled'; })) t.iv.push({ date:date, time:time, kind:kind, status:'scheduled', note:'' });
       t.stage = kind==='interview' ? 'interview' : 'working'; changed = true;
     }
+  } else if(tpl==='offer'){
+    var odt = aeV_('ae-of-date'), otm = aeV_('ae-of-time');
+    if(odt){
+      t.iv.forEach(function(v){ if(v.kind==='offer' && v.status==='scheduled' && v.date!==odt) v.status = 'resched'; });
+      if(!t.iv.some(function(v){ return v.kind==='offer' && v.date===odt && v.status==='scheduled'; })) t.iv.push({ date:odt, time:otm, kind:'offer', status:'scheduled', note:aeV_('ae-of-pos') });
+    }
+    t.stage = 'shortlist'; changed = true;
   } else if(tpl==='testweek'){
     var tw = aeTwDays_();
     t.iv.forEach(function(v){ if(v.kind==='test' && v.status==='scheduled' && !tw.some(function(d){ return d.date===v.date; })) v.status = 'resched'; });
@@ -3855,6 +3871,9 @@ function openApplicantEmailModal(applicantId, tpl){
   document.getElementById('ae-int-date').value = today;
   document.getElementById('ae-int-time').value = '10:00';
   document.getElementById('ae-int-notes').value = '';
+  document.getElementById('ae-of-pos').value = a.role || '';
+  document.getElementById('ae-of-date').value = '';
+  document.getElementById('ae-of-time').value = '';
   document.getElementById('ae-mb-url').value = localStorage.getItem('tc_meet_book_url') || 'https://calendar.google.com/calendar/u/0/appointments/schedules/AcZssZ0K71Y7-SASfha12gi5Kvkl67ILO08GxJOVXLEpRNU4OE-S4SLX5xnYftNCmU2Vu4PzSMAy_iwl';
   document.getElementById('ae-mb-len').value = '30 minutes';
   ['ae-mb-by','ae-mb-notes'].forEach(function(i){ document.getElementById(i).value = ''; });
@@ -3864,11 +3883,11 @@ function openApplicantEmailModal(applicantId, tpl){
 }
 
 document.addEventListener('input', function(e){
-  var t = e.target; if(!t || !t.id || !/^ae-(int|fu|wi|tw|missing|mb)/.test(t.id)) return;
+  var t = e.target; if(!t || !t.id || !/^ae-(int|fu|wi|tw|missing|mb|of)/.test(t.id)) return;
   aeFillDraft_(false);
 });
 document.addEventListener('change', function(e){
-  var t = e.target; if(!t || !t.id || !/^ae-(int|fu|wi|tw|missing|mb)/.test(t.id)) return;
+  var t = e.target; if(!t || !t.id || !/^ae-(int|fu|wi|tw|missing|mb|of)/.test(t.id)) return;
   aeFillDraft_(false);
 });
 function closeApplicantEmailModal(){
@@ -3883,10 +3902,12 @@ function onApplicantEmailTemplateChange(){
   document.getElementById('ae-fields-followup').style.display = (t==='followup') ? '' : 'none';
   document.getElementById('ae-fields-workinterview').style.display = (t==='workinterview') ? '' : 'none';
   document.getElementById('ae-fields-testweek').style.display = (t==='testweek') ? '' : 'none';
+  document.getElementById('ae-fields-offer').style.display = (t==='offer') ? '' : 'none';
   var previews = {
     testweek:    'Invites the applicant to the 5-day paid test week with their day-by-day schedule. All 5 days are added to your interview schedule when you send it.',
     meetbook:    'Invites the applicant to an online interview on Google Meet and gives them a button to pick their own time in your booking calendar. Google sends them the Meet link after they book.',
     interview:   'Invites the applicant to an interview at the date/time you set below.',
+    offer:       'Tells the applicant they were selected and invites them to a short talk about the job offer (pay, schedule, duties). Leave the date blank to write "to be confirmed". It is added to your interview schedule when it has a date.',
     decline:     'Lets the applicant know the position is no longer available — a polite, generic decline.',
     missinginfo: 'Asks the applicant to send the specific missing information you list below.',
     followup:    'Tells the applicant we could not open their resume/portfolio link, shows how to share it as "Anyone with the link" (or attach the file), and lists anything else missing.',
@@ -3928,6 +3949,15 @@ function aeBuildDraft_(){
       'Thank you for applying to ClickLounge Studio! We would like to invite you for an interview.\n\n' +
       '- **Date:** ' + aeDate_(aeV_('ae-int-date')) + '\n- **Time:** ' + aeTime_(aeV_('ae-int-time')) + (notes ? '\n- **Notes:** ' + notes : '') + '\n\n' +
       'Please reply to this email to confirm your attendance. If the schedule does not work for you, let us know and we will find another time.\n\nWe look forward to meeting you!' + bye };
+  }
+  if(t==='offer'){
+    var first = (full.split(/\s+/)[0] || 'there'), pos = aeV_('ae-of-pos') || '(position)', od = aeV_('ae-of-date'), ot = aeV_('ae-of-time');
+    var when = od ? aeDate_(od) + (ot ? ', ' + aeTime_(ot) : '') : (ot ? aeTime_(ot) + ' (date to be confirmed)' : 'To be confirmed. We will message you with the schedule.');
+    return { subject:'ClickLounge Studio — Congratulations! Job Offer', body: 'Hi ' + first + '!\n\n' +
+      'We\u2019re pleased to inform you that you have been selected for the **' + pos + '** position at ClickLounge Studio! Congratulations!\n\n' +
+      'We\u2019d like to schedule a brief discussion with you to go over the job offer, including the compensation, work schedule, responsibilities, and other employment details.\n\n' +
+      '**Date and time:** ' + when + '\n\n' +
+      'We look forward to having you on the team! \ud83d\ude0a' + bye };
   }
   if(t==='decline'){
     return { subject:'ClickLounge Studio — Application Update', body: hi +
@@ -4045,6 +4075,7 @@ async function sendApplicantEmail(){
       }
     }
   }
+  if(/\(position\)/.test(body)){ showToast('Type the position first.'); return; }
   if(/\(paste the booking link\)/.test(body)){ showToast('Paste the booking calendar link first.'); return; }
   var payload = { adminPin:ADMIN_PIN_STORED, id:id, email:email, name:name, template:'custom', subject:subject, body:body };
   var tplUsed = document.getElementById('ae-template').value, logNote = '';
@@ -4063,6 +4094,8 @@ async function sendApplicantEmail(){
     logNote = 'test week: ' + aeTwDays_().map(function(d){ return d.date + ' ' + aeTime_(d.start); }).join(', ');
   } else if(tplUsed==='workinterview'){
     logNote = 'working interview ' + aeV_('ae-wi-date') + ' ' + aeTime_(aeV_('ae-wi-time')) + (aeV_('ae-wi-pay') ? ', ' + aeV_('ae-wi-pay') + '/' + (aeV_('ae-wi-hours')||'6') + 'h' : '');
+  } else if(tplUsed==='offer'){
+    logNote = 'selected for ' + aeV_('ae-of-pos') + ' — job offer talk ' + (aeV_('ae-of-date') ? aeV_('ae-of-date') + ' ' + aeTime_(aeV_('ae-of-time')) : 'TBC');
   } else if(tplUsed==='interview'){
     logNote = 'interview ' + aeV_('ae-int-date') + ' ' + aeTime_(aeV_('ae-int-time'));
   }
